@@ -20,7 +20,8 @@ jobs:
       - run: |
           rc=0
           ctest --test-dir build --output-on-failure --timeout 60 > /tmp/ctest.log 2>&1 || rc=1
-          grep -E 'Passed|Failed|AssertionError|Traceback|PASS|tests passed|tests failed|Timeout' /tmp/ctest.log | head -60 | while IFS= read -r line; do echo "::error::${line}"; done
+          grep -E 'Passed|Failed|AssertionError|Traceback|File "|line [0-9]+|PASS|tests passed|tests failed|Timeout|Error' /tmp/ctest.log | head -80 | while IFS= read -r line; do echo "::error::${line}"; done
+          tail -30 /tmp/ctest.log | while IFS= read -r line; do echo "::error::${line}"; done
           exit $rc
   sanitize:
     runs-on: ubuntu-24.04
