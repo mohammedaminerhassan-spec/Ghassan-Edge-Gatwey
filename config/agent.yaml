@@ -1,0 +1,10 @@
+role: agent
+tunnel_ip: 127.0.0.1
+tunnel_port: 9443
+local_port: 9000
+workers: 4
+idle_seconds: 60
+ca: ca.crt
+cert: agent.crt
+key: agent.key
+peer: edge.test
