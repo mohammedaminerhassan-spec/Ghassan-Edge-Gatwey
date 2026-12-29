@@ -135,7 +135,7 @@ class Reactor {
                 }
                 --spare;
                 s.phase=Phase::origin;
-                s.local.reset(endpoint("127.0.0.1",config.local,false,config.nodelay));
+                s.local.reset(endpoint(config.ingress_ip.c_str(),config.local,false,config.nodelay));
                 if (s.local.n<0) return false;
                 s.deadline=Clock::now()+3s;
                 return watch(s.remote.n,s.remote_mask,0,s.tag) &&

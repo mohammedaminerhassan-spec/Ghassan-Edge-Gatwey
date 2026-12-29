@@ -398,9 +398,11 @@ void Engine::tunnel_readable(Node* t) {
                 if (aux == 1) { // stream UDP: socket datagramme vers l'origine cfg.udp_port
                     st->udp = true; peer->udp = true;
                     st->last_activity = now_ms();
-                    st->udp_dst.sin_family = AF_INET;
-                    st->udp_dst.sin_port = htons(uint16_t(cfg.udp_port));
-                    inet_pton(AF_INET, "127.0.0.1", &st->udp_dst.sin_addr);
+                    if (!resolve_ipv4(cfg.ingress_ip.c_str(), cfg.udp_port, st->udp_dst)) {
+                        st->udp_dst.sin_family = AF_INET;
+                        st->udp_dst.sin_port = htons(uint16_t(cfg.udp_port));
+                        inet_pton(AF_INET, "127.0.0.1", &st->udp_dst.sin_addr);
+                    }
                     peer->fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
                     if (peer->fd < 0) {
                         st->dead = true;
@@ -414,7 +416,7 @@ void Engine::tunnel_readable(Node* t) {
                     pos += 13 + size_t(len);
                     continue;
                 }
-                peer->fd = endpoint("127.0.0.1", cfg.local, false, cfg.nodelay);
+                peer->fd = endpoint(cfg.ingress_ip.c_str(), cfg.local, false, cfg.nodelay);
                 if (peer->fd < 0) {
                     st->dead = true;
                     t->streams.erase(id);
@@ -631,7 +633,7 @@ void Engine::run() {
     std::vector<epoll_event> evs(256);
     if (edge()) {
         int lt = endpoint(cfg.ip.c_str(), cfg.tunnel, true, cfg.nodelay, cfg.backlog);
-        int la = endpoint("127.0.0.1", cfg.local, true, cfg.nodelay, cfg.backlog);
+        int la = endpoint(cfg.ingress_ip.c_str(), cfg.local, true, cfg.nodelay, cfg.backlog);
         if (lt < 0 || la < 0) throw std::runtime_error("listen failed");
         Node* a = new Node(); a->kind = Node::listen_tun; a->fd = lt;
         Node* b = new Node(); b->kind = Node::listen_app; b->fd = la;
@@ -641,16 +643,16 @@ void Engine::run() {
         if (cfg.udp_port > 0) {
             int lu = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
             sockaddr_in ua{};
-            ua.sin_family = AF_INET; ua.sin_port = htons(uint16_t(cfg.udp_port));
-            inet_pton(AF_INET, "127.0.0.1", &ua.sin_addr);
+            if (!resolve_ipv4(cfg.ingress_ip.c_str(), cfg.udp_port, ua))
+                throw std::runtime_error("cannot resolve ingress_ip for UDP");
             if (lu < 0 || bind(lu, reinterpret_cast<sockaddr*>(&ua), sizeof ua) < 0)
                 throw std::runtime_error("udp listen failed");
             udp_listen_fd = lu;
             Node* u = new Node(); u->kind = Node::listen_udp; u->fd = lu;
             ev.data.ptr = u; ev.events = EPOLLIN; epoll_ctl(epfd, EPOLL_CTL_ADD, lu, &ev);
         }
-        std::cerr << "mux edge: tunnel=" << cfg.tunnel << " ingress=127.0.0.1:" << cfg.local
-                  << (cfg.udp_port ? " udp=127.0.0.1:" + std::to_string(cfg.udp_port) : "") << "\n";
+        std::cerr << "mux edge: tunnel=" << cfg.tunnel << " ingress=" << cfg.ingress_ip << ":" << cfg.local
+                  << (cfg.udp_port ? " udp=" + cfg.ingress_ip + ":" + std::to_string(cfg.udp_port) : "") << "\n";
     } else {
         int pool = std::max(1, cfg.warm);
         for (int i = 0; i < pool; i++) {
@@ -658,7 +660,7 @@ void Engine::run() {
             tunnels.push_back(slot);
             dial_agent_tunnel(slot);
         }
-        std::cerr << "mux agent: pool=" << pool << " vers " << cfg.ip << ":" << cfg.tunnel << " origine=127.0.0.1:" << cfg.local << "\n";
+        std::cerr << "mux agent: pool=" << pool << " vers " << cfg.ip << ":" << cfg.tunnel << " origine=" << cfg.ingress_ip << ":" << cfg.local << "\n";
     }
     while (!g_stop) {
         int n = epoll_wait(epfd, evs.data(), int(evs.size()), 1000);

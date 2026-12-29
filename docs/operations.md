@@ -10,7 +10,8 @@ starting in column one are allowed. Unknown and duplicate keys fail startup.
 | Field | Meaning |
 | --- | --- |
 | role | edge or agent |
-| tunnel_ip | IPv4 address to bind on the edge or dial on the agent |
+| tunnel_ip | IPv4 address **or DNS hostname** to bind on the edge or dial on the agent (resolved on every dial/bind, so DNS changes are picked up on reconnect) |
+| ingress_ip | Optional (default `127.0.0.1`). Edge: public ingress bind host/IP-or-DNS (set `0.0.0.0` for direct public exposure without nginx). Agent: origin host (loopback by default, LAN host allowed) |
 | tunnel_port | TLS port from 1 through 65535 |
 | local_port | Loopback ingress on edge or fixed loopback origin on agent |
 | workers | 1 through 64 threads per process. Start with four on both sides |

@@ -9,3 +9,4 @@ ca: ca.crt
 cert: agent.crt
 key: agent.key
 peer: edge.test
+ingress_ip: 127.0.0.1

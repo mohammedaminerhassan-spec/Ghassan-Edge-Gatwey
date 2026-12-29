@@ -11,3 +11,4 @@ key: edge.key
 peer: agent.test
 tls_tickets: true
 window_kb: 64
+ingress_ip: 127.0.0.1

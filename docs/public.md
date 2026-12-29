@@ -36,14 +36,21 @@ www.ghassanstore.ma    A   <IP publique du VPS>
    sur la machine origine.
 2. `config/mux-edge.yaml` adapté : `tunnel_ip: 0.0.0.0`, `tunnel_port: 9443`,
    `local_port: 8080`, `tls_tickets: true`.
+   Les hôtes acceptent IP **ou nom DNS** partout (`tunnel_ip`, `ingress_ip`) :
+   résolution à chaque dial/bind, un changement d'enregistrement A est
+   donc pris en compte à la reconnexion suivante, sans redémarrage.
+   Sans nginx, mets directement `ingress_ip: 0.0.0.0` sur l'Edge (VPS)
+   pour exposer le port ingress sur l'IP publique ; avec nginx (HTTPS),
+   garde le loopback et laisse nginx terminer le TLS.
 3. Firewall VPS : ouvrir `9443/tcp` (tunnel mTLS, authentifié par certificat)
    et `443/tcp` (nginx). Ne pas exposer le port ingress en clair.
 4. Lancer : `./ghassan-mux config/mux-edge.yaml` (ou le build CMake).
 
 ## Machine origine — Agent
 
-`config/mux-agent.yaml` adapté : `tunnel_ip: <IP publique du VPS>`,
-`tunnel_port: 9443`, `local_port: <port de ton app>`, `warm_tunnels: 2`.
+`config/mux-agent.yaml` adapté : `tunnel_ip: ghassanstore.ma`
+(ou l'IP publique du VPS — le nom est résolu en DNS à chaque reconnexion),
+`tunnel_port: 9443`, `local_port: <port de ton app>`, `warm_tunnels: 1`.
 Lancer : `./ghassan-mux config/mux-agent.yaml`.
 
 ## HTTPS public devant l'Edge (nginx + Let's Encrypt)

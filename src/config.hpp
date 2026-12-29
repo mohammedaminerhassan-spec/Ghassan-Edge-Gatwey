@@ -13,6 +13,9 @@ struct Config {
     int capacity=32, buffer_bytes=16384, warm=4, backlog=256, udp_port=0, window_kb=64;
     int drain_seconds=5, handshake_limit=0;
     bool nodelay=true, pin=false, release_buffers=false, tickets=false;
+    // Edge: ingress bind host (IP literal or DNS name). Agent: origin host.
+    // Defaults to loopback; set 0.0.0.0 or a public host for real exposure.
+    std::string ingress_ip="127.0.0.1";
     size_t pool_bytes() const { return size_t(capacity)*buffer_bytes*2; }
 };
 
@@ -77,6 +80,10 @@ inline Config load(const char* path) {
         if (ec!=std::errc{} || end!=s.data()+s.size() || n<0 || n>65535)
             throw std::runtime_error("invalid udp_port");
         c.udp_port=n;
+    }
+    if (fields.contains("ingress_ip")) {
+        c.ingress_ip=take("ingress_ip");
+        if (c.ingress_ip.empty()) throw std::runtime_error("invalid ingress_ip");
     }
     if (fields.contains("window_kb")) c.window_kb=number("window_kb",1024);
     if (c.window_kb<16) throw std::runtime_error("window_kb must be at least 16");

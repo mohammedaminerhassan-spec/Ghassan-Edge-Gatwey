@@ -12,3 +12,4 @@ peer: edge.test
 warm_tunnels: 1
 tls_tickets: true
 window_kb: 64
+ingress_ip: 127.0.0.1
