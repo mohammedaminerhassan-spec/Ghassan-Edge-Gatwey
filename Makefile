@@ -5,7 +5,7 @@ build/ghassan-edge: src/main.cpp src/config.hpp src/relay.hpp src/reactor.hpp sr
 	$(CXX) -std=c++23 -Wall -Wextra -Wpedantic -pthread $(CXXFLAGS) src/main.cpp -o $@ -lssl -lcrypto
 build/ghassan-mux: src/mux.cpp src/config.hpp src/net.hpp src/runtime.hpp src/slots.hpp
 	mkdir -p build
-	$(CXX) -std=c++20 -Wall -Wextra -Wpedantic -pthread $(CXXFLAGS) src/mux.cpp -o $@ -lssl -lcrypto
+	$(CXX) -std=c++23 -Wall -Wextra -Wpedantic -pthread $(CXXFLAGS) src/mux.cpp -o $@ -lssl -lcrypto
 
 test: build/ghassan-edge
 	python3 tests/integration.py $<

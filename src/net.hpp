@@ -8,6 +8,7 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/random.h>
 #include <unistd.h>
 #include <vector>
 
@@ -55,7 +56,8 @@ inline bool dns_a_query(const char* host,const char* server_ip,int port,
     dst.sin_port=htons(53);
     if (inet_pton(AF_INET,server_ip,&dst.sin_addr)!=1) { close(fd); return false; }
     uint8_t pkt[512]{};
-    uint16_t id=uint16_t((unsigned(getpid())*2654435761u) ^ unsigned(port));
+    uint16_t id{};
+    if (getrandom(&id,sizeof id,0)!=sizeof id || connect(fd,reinterpret_cast<sockaddr*>(&dst),sizeof dst)<0) { close(fd); return false; }
     auto w16=[&](size_t off,uint16_t v){ pkt[off]=uint8_t(v>>8); pkt[off+1]=uint8_t(v); };
     w16(0,id); w16(2,0x0100); w16(4,1); // RD, one question
     size_t pos=12;
@@ -63,22 +65,23 @@ inline bool dns_a_query(const char* host,const char* server_ip,int port,
         const char* dot=std::strchr(p,'.');
         size_t len=dot?size_t(dot-p):std::strlen(p);
         if (!len) break;
-        if (pos+1+len>=sizeof pkt) { close(fd); return false; }
+        if (len>63 || pos+1+len+5>sizeof pkt) { close(fd); return false; }
         pkt[pos++]=uint8_t(len);
         std::memcpy(pkt+pos,p,len); pos+=len;
         if (!dot) break;
         p=dot+1;
     }
-    if (pos>=sizeof pkt) { close(fd); return false; }
+    if (pos+5>sizeof pkt) { close(fd); return false; }
     pkt[pos++]=0;
     w16(pos,1); w16(pos+2,1); pos+=4; // A, IN
-    if (sendto(fd,pkt,pos,0,reinterpret_cast<sockaddr*>(&dst),sizeof dst)<0) { close(fd); return false; }
+    if (send(fd,pkt,pos,0)<0) { close(fd); return false; }
     uint8_t buf[2048]{};
     ssize_t n=recv(fd,buf,sizeof buf,0);
     close(fd);
     if (n<12) return false;
     auto r16=[&](size_t off){ return uint16_t((unsigned(buf[off])<<8)|buf[off+1]); };
-    if (r16(0)!=id) return false;
+    if (r16(0)!=id || (r16(2)&0xFA0F)!=0x8000 || r16(4)!=1 ||
+        size_t(n)<pos || std::memcmp(pkt+12,buf+12,pos-12)!=0) return false;
     uint16_t qd=r16(4), an=r16(6);
     size_t off=12;
     auto skip_name=[&]() {
@@ -95,7 +98,7 @@ inline bool dns_a_query(const char* host,const char* server_ip,int port,
         if (!skip_name() || off+10>size_t(n)) break;
         uint16_t type=r16(off), rdlen=r16(off+8);
         size_t rd=off+10;
-        if (type==1 && rdlen==4 && rd+4<=size_t(n)) {
+        if (type==1 && r16(off+2)==1 && rdlen==4 && rd+4<=size_t(n)) {
             sockaddr_in a{};
             a.sin_family=AF_INET;
             a.sin_port=htons(uint16_t(port));
@@ -116,7 +119,7 @@ inline void resolve_candidates(const char* host,int port,const char* dns_server,
         out.push_back(one);
         return;
     }
-    if (dns_server && dns_server[0] && dns_a_query(host,dns_server,port,out)) return;
+    if (dns_server && dns_server[0]) { dns_a_query(host,dns_server,port,out); return; }
     char service[8];
     std::snprintf(service,sizeof service,"%d",port);
     addrinfo hints{};

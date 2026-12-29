@@ -1,66 +1,83 @@
 #!/bin/sh
-# Assign a unique public subdomain under your zone, ngrok-style but yours.
-# Prerequisite (one time, at your registrar): wildcard DNS
-#   *.ZONE   A   <your VPS IP>
-# so every *.ZONE name already resolves to the edge machine.
-#
-# Usage:
-#   assign-domain.sh <label|""> <vps_ipv4> <edge_ingress_port> [registry.tsv]
-# Examples:
-#   assign-domain.sh boutique 203.0.113.10 8081
-#   assign-domain.sh "" 203.0.113.10 8082          # random unique label
-# Output: registry line is appended (label <TAB> fqdn <TAB> ip <TAB> port)
-# plus ready-to-paste agent YAML fields and an nginx server block.
+# Reserve a hostname and loopback port locally. Does not change public DNS.
 set -eu
-ZONE=${GHC_ZONE:-ghassansteam.com}
-LABEL=${1:-}
-VPS_IP=${2:?usage: assign-domain.sh <label|\"\"> <vps_ipv4> <edge_port> [registry]}
-EDGE_PORT=${3:?usage: assign-domain.sh <label|\"\"> <vps_ipv4> <edge_port> [registry]}
-REG=${4:-domains.tsv}
-GENERATED=0
-[ -n "$LABEL" ] || GENERATED=1
-touch "$REG"
-tries=0
-while :; do
-    if [ "$GENERATED" = 1 ]; then
-        LABEL="t$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-    fi
-    if ! grep -q "^${LABEL}	" "$REG"; then
-        break
-    fi
-    if [ "$GENERATED" = 0 ]; then
-        echo "label déjà utilisé: ${LABEL}.${ZONE} — choisis-en un autre" >&2
-        exit 1
-    fi
-    tries=$((tries + 1))
-    if [ "$tries" -gt 20 ]; then
-        echo "collision répétée, réessaie" >&2
-        exit 1
-    fi
-done
-FQDN="${LABEL}.${ZONE}"
-printf '%s\t%s\t%s\t%s\n' "$LABEL" "$FQDN" "$VPS_IP" "$EDGE_PORT" >> "$REG"
-cat <<EOF
-# --- ${FQDN} réservé (collision: aucun, vérifié dans ${REG}) ---
+exec python3 - "$@" <<'PY'
+import fcntl
+import ipaddress
+import os
+import re
+import secrets
+import sys
+from pathlib import Path
 
-# Agent YAML (machine du client) :
-tunnel_ip: ${FQDN}
-fallback_ip: ${VPS_IP}
-expected_ip: ${VPS_IP}
-dns_server: 1.1.1.1
-local_port: <port de l'app du client>
-warm_tunnels: 1
+def fail(message):
+    raise SystemExit(message)
 
-# nginx sur le VPS (HTTPS public -> edge ingress local) :
-server {
+if not 4 <= len(sys.argv) <= 5:
+    fail('usage: assign-domain.sh LABEL IPV4 INGRESS_PORT [REGISTRY]')
+label, address, port = sys.argv[1:4]
+zone = os.environ.get('GHC_ZONE', 'ghassanteam.ma').lower()
+pattern = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+if len(zone) > 189 or len(zone.split('.')) < 2 or not all(re.fullmatch(pattern, x) for x in zone.split('.')):
+    fail('invalid DNS zone')
+if label and not re.fullmatch(pattern, label):
+    fail('invalid DNS label (lowercase ASCII, digits and hyphens)')
+try:
+    address = str(ipaddress.IPv4Address(address))
+    if not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise ValueError()
+    port = str(int(port))
+except ValueError:
+    fail('invalid IPv4 or port')
+registry = Path(sys.argv[4] if len(sys.argv) == 5 else 'domains.tsv')
+# Administrator-owned registry directory. Lock the complete read/check/write.
+fd = os.open(registry, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, 'r+') as file:
+    fcntl.flock(file, fcntl.LOCK_EX)
+    rows = [line.rstrip('\n').split('\t') for line in file if line.strip()]
+    if any(len(row) != 4 for row in rows):
+        fail('invalid registry row; repair before allocating')
+    used = {row[1] for row in rows}
+    if any(row[3] == port for row in rows):
+        fail('ingress port already reserved')
+    if not label:
+        while True:
+            label = 't' + secrets.token_hex(8)
+            if f'{label}.{zone}' not in used:
+                break
+    domain = f'{label}.{zone}'
+    if domain in used:
+        fail('domain already reserved')
+    file.seek(0, os.SEEK_END)
+    file.write(f'{label}\t{domain}\t{address}\t{port}\n')
+    file.flush()
+    os.fsync(file.fileno())
+
+print(f'''# Reserved locally: {domain}; DNS and TLS must still be configured.
+# Agent settings:
+public_domain: {domain}
+tunnel_ip: {domain}
+fallback_ip: {address}
+expected_ip: {address}
+status_seconds: 5
+
+# nginx HTTP context (declare map once per server, not per tenant):
+# map $http_upgrade $connection_upgrade {{ default upgrade; '' close; }}
+server {{
     listen 443 ssl;
-    server_name ${FQDN};
-    ssl_certificate     /etc/letsencrypt/live/${FQDN}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/${FQDN}/privkey.pem;
-    location / {
-        proxy_pass http://127.0.0.1:${EDGE_PORT};
-        proxy_set_header Host \$host;
+    server_name {domain};
+    ssl_certificate /etc/letsencrypt/live/{domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{domain}/privkey.pem;
+    location / {{
+        proxy_pass http://127.0.0.1:{port};
+        proxy_set_header Host {domain};
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_http_version 1.1;
-    }
-}
-EOF
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }}
+}}''')
+PY

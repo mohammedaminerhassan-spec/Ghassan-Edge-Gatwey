@@ -15,3 +15,4 @@ window_kb: 64
 ingress_ip: 127.0.0.1
 fallback_ip: 127.0.0.1
 expected_ip: 127.0.0.1
+status_seconds: 5

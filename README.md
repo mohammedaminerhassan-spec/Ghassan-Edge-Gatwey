@@ -88,3 +88,12 @@ raw data and reproducible instructions. Run `make check` for the compact and
 multiworker tests and `make bench` for a loopback throughput test.
 
 See [operations](docs/operations.md) for limits, configuration and next steps.
+
+## Public tunnel pilot and live terminal
+
+See [deployment guide](docs/deploy.md) for DNS, HTTPS, isolated customer
+instances, credentials and external verification. Build the pooled C++23 Linux
+binary with `make build/ghassan-mux`. Run `ghassan-mux --check CONFIG.yaml`
+before starting it. The mux example configurations show live connection state
+every five seconds; SIGUSR1 requests a snapshot. Counters measure tunnel
+streams, frames and payload bytes, not HTTP request counts.

@@ -3,6 +3,8 @@ import http.client
 import os
 import signal
 import socket
+import ssl
+import struct
 import subprocess
 import sys
 import time
@@ -82,6 +84,8 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
         cfg = cfg.replace('9443', str(tunnel)).replace('8080', str(ingress)).replace('9000', str(origin.server_port))
         cfg += f"udp_port: {udp_edge if role == 'mux-edge' else udp_origin}\n"
         Path(role + '.yaml').write_text(cfg)
+    check = subprocess.run([exe, '--check', 'mux-agent.yaml'], capture_output=True, text=True)
+    assert check.returncode == 0 and 'Configuration and TLS credentials valid' in check.stdout, check.stderr
     edge = subprocess.Popen([exe, 'mux-edge.yaml'], stderr=subprocess.PIPE, text=True)
     agent = None
     try:
@@ -93,6 +97,28 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
                 time.sleep(.02)
         else:
             raise RuntimeError('mux edge failed to start: ' + edge.stderr.readline())
+        # The edge must reject a CA-signed but unauthorized identity.
+        def tls_client(name):
+            ctx = ssl.create_default_context(cafile='ca.crt')
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            ctx.load_cert_chain(name + '.crt', name + '.key')
+            return ctx.wrap_socket(socket.create_connection(('127.0.0.1', tunnel), timeout=3),
+                                   server_hostname='edge.test')
+        try:
+            with tls_client('wrong') as bad:
+                bad.sendall(struct.pack('!IBII', 0, 5, 0, 0))
+                assert not bad.recv(1)
+        except (ssl.SSLError, ConnectionError):
+            pass
+        print('PASS mux unauthorized identity rejected')
+        # Even authenticated peers cannot advertise unbounded frame sizes.
+        with tls_client('agent') as malformed:
+            malformed.sendall(struct.pack('!IBII', 1, 2, 64 * 1024 * 1024, 0))
+            try:
+                assert not malformed.recv(1)
+            except (ssl.SSLError, ConnectionError):
+                pass
+        print('PASS mux oversized frame rejected')
         agent = subprocess.Popen([exe, 'mux-agent.yaml'], stderr=subprocess.PIPE, text=True)
         time.sleep(1.5)  # pool dial + TLS handshakes
         # 64 concurrent streams over the pooled tunnels (pool file descriptor
@@ -114,7 +140,18 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
             client.sendto(b'udp-ping-123', ('127.0.0.1', udp_edge))
             data, _ = client.recvfrom(65536)
             assert data == b'udp-ping-123'
-        print('PASS mux UDP datagram roundtrip')
+            # Reuse the very same UDP endpoint following an agent outage.
+            agent.terminate()
+            agent.wait(timeout=8)
+            assert agent.returncode == 0, agent.stderr.read()
+            agent = subprocess.Popen([exe, 'mux-agent.yaml'], stderr=subprocess.PIPE, text=True)
+            time.sleep(2)
+            client.sendto(b'udp-after-reconnect', ('127.0.0.1', udp_edge))
+            assert client.recvfrom(65536)[0] == b'udp-after-reconnect'
+        exchange(65536)
+        print('PASS mux UDP datagram roundtrip and reconnect')
+        agent.send_signal(signal.SIGUSR1)
+        time.sleep(.2)
     finally:
         udp_stop.set()
         udp_sock.close()
@@ -126,4 +163,6 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+            if process:
+                assert process.returncode == 0, process.stderr.read()
 print('PASS ghassan-mux integration')

@@ -11,7 +11,8 @@ struct Config {
     std::string ip, ca, cert, key, peer;
     int tunnel, local, workers, idle;
     int capacity=32, buffer_bytes=16384, warm=4, backlog=256, udp_port=0, window_kb=64;
-    int drain_seconds=5, handshake_limit=0;
+    int drain_seconds=5, handshake_limit=0, status_seconds=0;
+    std::string public_domain="";
     bool nodelay=true, pin=false, release_buffers=false, tickets=false;
     // Edge: ingress bind host (IP literal or DNS name). Agent: origin host.
     // Defaults to loopback; set 0.0.0.0 or a public host for real exposure.
@@ -100,6 +101,8 @@ inline Config load(const char* path) {
         c.ingress_ip=take("ingress_ip");
         if (c.ingress_ip.empty()) throw std::runtime_error("invalid ingress_ip");
     }
+    if (fields.contains("public_domain")) c.public_domain=take("public_domain");
+    if (fields.contains("status_seconds")) c.status_seconds=number("status_seconds",3600);
     if (fields.contains("window_kb")) c.window_kb=number("window_kb",1024);
     if (c.window_kb<16) throw std::runtime_error("window_kb must be at least 16");
     if (fields.contains("drain_seconds")) c.drain_seconds=number("drain_seconds",120);
