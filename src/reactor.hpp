@@ -128,7 +128,7 @@ class Reactor {
                 // edge flushed with it; only keep a truly resumable session.
                 if (config.tickets) {
                     if (SSL_SESSION* fresh=SSL_get1_session(tls)) {
-                        if (SSL_SESSION_get_ticket_lifetime(fresh)>0)
+                        if (SSL_SESSION_get_ticket_lifetime_hint(fresh)>0)
                             control.client_session.put(fresh); // transfers our reference
                         else SSL_SESSION_free(fresh);
                     }
