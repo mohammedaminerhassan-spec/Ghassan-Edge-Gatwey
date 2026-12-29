@@ -10,7 +10,7 @@ struct Config {
     bool edge;
     std::string ip, ca, cert, key, peer;
     int tunnel, local, workers, idle;
-    int capacity=32, buffer_bytes=16384, warm=4, backlog=256;
+    int capacity=32, buffer_bytes=16384, warm=4, backlog=256, udp_port=0;
     int drain_seconds=5, handshake_limit=0;
     bool nodelay=true, pin=false, release_buffers=false, tickets=false;
     size_t pool_bytes() const { return size_t(capacity)*buffer_bytes*2; }
@@ -69,6 +69,14 @@ inline Config load(const char* path) {
         c.buffer_bytes=number("buffer_bytes",16384);
         if (c.buffer_bytes<1024 || (c.buffer_bytes & (c.buffer_bytes-1)))
             throw std::runtime_error("buffer_bytes must be a power of two in 1024..16384");
+    }
+    if (fields.contains("udp_port")) {
+        auto s=take("udp_port");
+        int n=-1;
+        auto [end,ec]=std::from_chars(s.data(),s.data()+s.size(),n);
+        if (ec!=std::errc{} || end!=s.data()+s.size() || n<0 || n>65535)
+            throw std::runtime_error("invalid udp_port");
+        c.udp_port=n;
     }
     if (fields.contains("drain_seconds")) c.drain_seconds=number("drain_seconds",120);
     if (fields.contains("listen_backlog")) c.backlog=number("listen_backlog",65535);

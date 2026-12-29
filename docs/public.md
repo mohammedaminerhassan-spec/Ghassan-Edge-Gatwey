@@ -72,3 +72,39 @@ renouvelle le certificat. Le tunnel mTLS reste l'authentification entre
 Edge et Agent ; nginx ne fait que terminer le TLS public.
 
 Test : `curl https://ghassanstore.ma/` doit servir ton app locale.
+
+## Domaine par domaine (plusieurs apps, plusieurs origines)
+
+Un Edge = une origine. Pour héberger plusieurs domaines/apps : un couple
+Edge+Agent par app (ports ingress distincts, ex. 8080, 8081, 8082…), et
+nginx route chaque `server_name` vers le port de son tunnel :
+
+```nginx
+server { listen 443 ssl; server_name ghassanstore.ma;
+         ...cert...
+         location / { proxy_pass http://127.0.0.1:8080; proxy_set_header Host $host; } }
+server { listen 443 ssl; server_name api.ghassanstore.ma;
+         ...cert...
+         location / { proxy_pass http://127.0.0.1:8081; proxy_set_header Host $host; } }
+```
+
+Chaque tunnel garde son IP/domaine propres (DNS A par sous-domaine) ;
+changer l'IP du VPS = changer les enregistrements A, les agents
+reconnectent tout seuls (backoff exponentiel).
+
+## UDP / HTTP3 / QUIC
+
+Avec `udp_port` défini (mux), les datagrammes traversent le tunnel
+(HTTP/3 et QUIC d'une origine UDP, DNS-over-UDP vers ton résolveur,
+WireGuard…). Exposer l'UDP publiquement via nginx stream :
+
+```nginx
+stream {
+    server { listen 443 udp; proxy_pass 127.0.0.1:8443; }
+}
+```
+
+avec `udp_port: 8443` côté Edge et le port UDP réel de l'origine côté Agent.
+FCM/APNs/messagerie ne sont pas des fonctions du tunnel : ton serveur
+appelle les API Google/Apple en HTTPS normal, le tunnel transporte juste
+ces flux TCP (ou UDP) de façon transparente.

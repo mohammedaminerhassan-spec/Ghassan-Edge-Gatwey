@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from pki import issue
 
 root = Path(__file__).resolve().parents[1]
@@ -56,9 +56,31 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
         for sock in (a, b):
             sock.bind(('127.0.0.1', 0))
         tunnel, ingress = a.getsockname()[1], b.getsockname()[1]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u1, \
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u2:
+        for sock in (u1, u2):
+            sock.bind(('127.0.0.1', 0))
+        udp_edge, udp_origin = u1.getsockname()[1], u2.getsockname()[1]
+    udp_stop = Event()
+    udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp_sock.bind(('127.0.0.1', udp_origin))
+    udp_sock.settimeout(.2)
+
+    def udp_echo():
+        while not udp_stop.is_set():
+            try:
+                data, addr = udp_sock.recvfrom(65536)
+            except (socket.timeout, TimeoutError):
+                continue
+            except OSError:
+                return
+            udp_sock.sendto(data, addr)
+
+    Thread(target=udp_echo, daemon=True).start()
     for role in ['mux-edge', 'mux-agent']:
         cfg = (root / 'config' / (role + '.yaml')).read_text()
         cfg = cfg.replace('9443', str(tunnel)).replace('8080', str(ingress)).replace('9000', str(origin.server_port))
+        cfg += f"udp_port: {udp_edge if role == 'mux-edge' else udp_origin}\n"
         Path(role + '.yaml').write_text(cfg)
     edge = subprocess.Popen([exe, 'mux-edge.yaml'], stderr=subprocess.PIPE, text=True)
     agent = None
@@ -87,7 +109,15 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
                 reply.extend(part)
             assert reply.endswith(b'\r\n\r\ntest'), reply[:100]
         print('PASS mux half-close')
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(10)
+            client.sendto(b'udp-ping-123', ('127.0.0.1', udp_edge))
+            data, _ = client.recvfrom(65536)
+            assert data == b'udp-ping-123'
+        print('PASS mux UDP datagram roundtrip')
     finally:
+        udp_stop.set()
+        udp_sock.close()
         for process in (agent, edge):
             if process and process.poll() is None:
                 process.terminate()

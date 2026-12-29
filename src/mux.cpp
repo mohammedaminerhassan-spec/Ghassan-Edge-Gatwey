@@ -28,9 +28,12 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr uint32_t kWindow = 256 * 1024;
 constexpr uint32_t kFrameMax = 16384;
-constexpr uint8_t kOpen = 1, kData = 2, kFin = 3, kRst = 4, kPing = 5, kPong = 6, kWindowMsg = 7;
+constexpr uint8_t kOpen = 1, kData = 2, kFin = 3, kRst = 4, kPing = 5, kPong = 6, kWindowMsg = 7, kDatagram = 8;
 volatile std::sig_atomic_t g_stop = 0;
+volatile std::sig_atomic_t g_snapshot = 0;
+std::atomic<unsigned long long> g_frames = 0, g_mux_bytes = 0, g_streams = 0;
 void on_signal(int) { g_stop = 1; }
+void on_snapshot(int) { g_snapshot = 1; }
 uint64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
 void put32(char* p, uint32_t v) { p[0] = char(v >> 24); p[1] = char(v >> 16); p[2] = char(v >> 8); p[3] = char(v); }
 uint32_t get32(const char* p) { return (uint32_t(uint8_t(p[0])) << 24) | (uint32_t(uint8_t(p[1])) << 16) | (uint32_t(uint8_t(p[2])) << 8) | uint32_t(uint8_t(p[3])); }
@@ -49,10 +52,14 @@ struct Stream {
     bool peer_wr_shutdown = false;
     bool gated = false;
     bool dead = false;
+    bool udp = false;                    // datagrammes (pas de flux TCP)
+    sockaddr_in udp_dst{};               // edge: adresse client; agent: origine
+    uint64_t last_activity = 0;
 };
 
 struct Node {
-    enum Kind { listen_tun, listen_app, tunnel, peer } kind = peer;
+    enum Kind { listen_tun, listen_app, listen_udp, tunnel, peer } kind = peer;
+    bool udp = false;                    // peer: socket SOCK_DGRAM
     int fd = -1;
     SSL* ssl = nullptr;
     int state = 0;             // tunnel: 0=tcp connect, 1=handshake, 2=actif, 3=attente retry (agent)
@@ -81,6 +88,8 @@ struct Engine {
     std::vector<Stream*> stream_grave;
     uint32_t next_id = 1;
     size_t tun_rr = 0;
+    std::unordered_map<uint64_t, Stream*> udp_clients; // edge: (addr ip<<32|port) -> stream
+    int udp_listen_fd = -1;
 
     bool edge() const { return cfg.edge; }
 
@@ -101,6 +110,7 @@ struct Engine {
     }
     void update_peer_events(Node* p) {
         if (p->closed || p->fd < 0) return;
+        if (p->udp) { watch(p, EPOLLIN); return; }
         Mask m = 0;
         if (p->connecting) m = EPOLLOUT;
         else {
@@ -140,6 +150,8 @@ struct Engine {
     void drive_handshake(Node* t);
     void drain_pending(Stream* st);
     Node* dial_agent_tunnel(Node* slot);
+    void udp_edge_readable(Node* lst);
+    void sweep_idle_udp(uint64_t now);
     void accept_all(Node* lst);
     void run();
 };
@@ -163,6 +175,8 @@ void Engine::send_frame(Node* tun, uint32_t id, uint8_t type, uint32_t aux, cons
     if (!tun || tun->closed || tun->state != 2) return;
     char h[13];
     put32(h, id); h[4] = char(type); put32(h + 5, len); put32(h + 9, aux);
+    g_frames.fetch_add(1, std::memory_order_relaxed);
+    if (len) g_mux_bytes.fetch_add(len, std::memory_order_relaxed);
     tun->out.append(h, 13);
     if (len) tun->out.append(pl, len);
     flush_tunnel(tun);
@@ -212,6 +226,12 @@ void Engine::close_stream(Stream* st, bool rst) {
     if (tun) {
         auto it = tun->streams.find(st->id);
         if (it != tun->streams.end() && it->second == st) tun->streams.erase(it);
+    }
+    if (st->udp && edge()) {
+        for (auto it = udp_clients.begin(); it != udp_clients.end();) {
+            if (it->second == st) it = udp_clients.erase(it);
+            else ++it;
+        }
     }
     if (peer && !peer->closed) {
         peer->stream = nullptr;
@@ -274,6 +294,24 @@ void Engine::drain_pending(Stream* st) {
 void Engine::peer_readable(Node* p) {
     Stream* st = p->stream;
     if (!st || st->dead) return;
+    if (p->udp) {
+        char buf[65536];
+        while (true) {
+            sockaddr_in from{}; socklen_t fl = sizeof from;
+            ssize_t n = recvfrom(p->fd, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fl);
+            if (n >= 0) {
+                st->last_activity = now_ms();
+                if (st->tun && !st->tun->closed)
+                    send_frame(st->tun, st->id, kDatagram, 0, buf, uint32_t(n));
+                if (st->dead || !st->tun || st->tun->closed) return;
+                if (n < int(sizeof buf)) break;
+                continue;
+            }
+            if (errno == EINTR) continue;
+            break;
+        }
+        return;
+    }
     char buf[65536];
     while (true) {
         ssize_t n = recv(p->fd, buf, sizeof buf, 0);
@@ -352,8 +390,28 @@ void Engine::tunnel_readable(Node* t) {
                 Stream* st = new Stream();
                 st->id = id; st->tun = t;
                 t->streams[id] = st;
+                g_streams.fetch_add(1, std::memory_order_relaxed);
                 Node* peer = new Node();
                 peer->kind = Node::peer; peer->stream = st; st->peer = peer;
+                if (aux == 1) { // stream UDP: socket datagramme vers l'origine cfg.udp_port
+                    st->udp = true; peer->udp = true;
+                    st->last_activity = now_ms();
+                    st->udp_dst.sin_family = AF_INET;
+                    st->udp_dst.sin_port = htons(uint16_t(cfg.udp_port));
+                    inet_pton(AF_INET, "127.0.0.1", &st->udp_dst.sin_addr);
+                    peer->fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+                    if (peer->fd < 0) {
+                        st->dead = true;
+                        t->streams.erase(id);
+                        send_frame(t, id, kRst, 0, nullptr, 0);
+                        delete peer; delete st;
+                    } else {
+                        epoll_event ev{}; ev.data.ptr = peer; ev.events = EPOLLIN;
+                        epoll_ctl(epfd, EPOLL_CTL_ADD, peer->fd, &ev);
+                    }
+                    pos += 13 + size_t(len);
+                    continue;
+                }
                 peer->fd = endpoint("127.0.0.1", cfg.local, false, cfg.nodelay);
                 if (peer->fd < 0) {
                     st->dead = true;
@@ -371,7 +429,13 @@ void Engine::tunnel_readable(Node* t) {
             auto it = t->streams.find(id);
             Stream* st = it == t->streams.end() ? nullptr : it->second;
             if (st && !st->dead) {
-                if (type == kData) {
+                if (type == kDatagram && st->udp) {
+                    st->last_activity = now_ms();
+                    int destfd = edge() ? udp_listen_fd : (st->peer ? st->peer->fd : -1);
+                    if (destfd >= 0)
+                        sendto(destfd, pl, len, MSG_NOSIGNAL,
+                               reinterpret_cast<const sockaddr*>(&st->udp_dst), sizeof st->udp_dst);
+                } else if (type == kData) {
                     if (st->peer && !st->peer->closed) {
                         if (len) st->peer->peer_out.append(pl, len);
                         flush_peer(st->peer);
@@ -480,6 +544,7 @@ void Engine::accept_all(Node* lst) {
             st->id = (next_id += 2); if (st->id == 0) st->id = (next_id += 2);
             st->tun = cand; st->peer = peer; peer->stream = st;
             cand->streams[st->id] = st;
+            g_streams.fetch_add(1, std::memory_order_relaxed);
             epoll_event ev{}; ev.data.ptr = peer; ev.events = EPOLLIN;
             epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
             send_frame(cand, st->id, kOpen, 0, nullptr, 0);
@@ -503,6 +568,61 @@ void Engine::accept_all(Node* lst) {
     }
 }
 
+void Engine::udp_edge_readable(Node* lst) {
+    char buf[65536];
+    while (true) {
+        sockaddr_in from{}; socklen_t fl = sizeof from;
+        ssize_t n = recvfrom(lst->fd, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fl);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        uint64_t key = (uint64_t(ntohl(from.sin_addr.s_addr)) << 32) | uint64_t(ntohs(from.sin_port));
+        Stream* st = nullptr;
+        auto it = udp_clients.find(key);
+        if (it != udp_clients.end()) st = it->second;
+        if (!st || st->dead) {
+            Node* cand = nullptr;
+            for (size_t tries = 0; tries < tunnels.size(); tries++) {
+                Node* c = tunnels[tun_rr % tunnels.size()]; tun_rr++;
+                if (!c->closed && c->state == 2) { cand = c; break; }
+            }
+            if (!cand) continue; // tunnel indisponible: datagramme perdu (UDP)
+            Node* peer = new Node();
+            peer->kind = Node::peer; peer->udp = true; peer->fd = -1; // dummy: envoi via udp_listen_fd
+            st = new Stream();
+            st->id = (next_id += 2); if (st->id == 0) st->id = (next_id += 2);
+            st->tun = cand; st->peer = peer; peer->stream = st;
+            st->udp = true; st->udp_dst = from; st->last_activity = now_ms();
+            cand->streams[st->id] = st;
+            udp_clients[key] = st;
+            g_streams.fetch_add(1, std::memory_order_relaxed);
+            send_frame(cand, st->id, kOpen, 1, nullptr, 0); // aux=1: stream UDP
+            if (st->dead) continue;
+        }
+        st->last_activity = now_ms();
+        if (st->tun && !st->tun->closed)
+            send_frame(st->tun, st->id, kDatagram, 0, buf, uint32_t(n));
+        if (st->dead) continue;
+        if (n < int(sizeof buf)) break;
+    }
+}
+
+void Engine::sweep_idle_udp(uint64_t now) {
+    if (edge()) {
+        std::vector<Stream*> stale;
+        for (auto& kv : udp_clients)
+            if (kv.second && !kv.second->dead && now - kv.second->last_activity > 120000) stale.push_back(kv.second);
+        for (Stream* st : stale) close_stream(st, false);
+    } else {
+        std::vector<Stream*> stale;
+        for (Node* t : tunnels)
+            for (auto& kv : t->streams)
+                if (kv.second && kv.second->udp && !kv.second->dead && now - kv.second->last_activity > 120000) stale.push_back(kv.second);
+        for (Stream* st : stale) close_stream(st, true);
+    }
+}
+
 void Engine::run() {
     epfd = epoll_create1(EPOLL_CLOEXEC);
     if (epfd < 0) throw std::runtime_error("epoll_create1");
@@ -516,7 +636,19 @@ void Engine::run() {
         epoll_event ev{};
         ev.data.ptr = a; ev.events = EPOLLIN; epoll_ctl(epfd, EPOLL_CTL_ADD, lt, &ev);
         ev.data.ptr = b; ev.events = EPOLLIN; epoll_ctl(epfd, EPOLL_CTL_ADD, la, &ev);
-        std::cerr << "mux edge: tunnel=" << cfg.tunnel << " ingress=127.0.0.1:" << cfg.local << "\n";
+        if (cfg.udp_port > 0) {
+            int lu = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            sockaddr_in ua{};
+            ua.sin_family = AF_INET; ua.sin_port = htons(uint16_t(cfg.udp_port));
+            inet_pton(AF_INET, "127.0.0.1", &ua.sin_addr);
+            if (lu < 0 || bind(lu, reinterpret_cast<sockaddr*>(&ua), sizeof ua) < 0)
+                throw std::runtime_error("udp listen failed");
+            udp_listen_fd = lu;
+            Node* u = new Node(); u->kind = Node::listen_udp; u->fd = lu;
+            ev.data.ptr = u; ev.events = EPOLLIN; epoll_ctl(epfd, EPOLL_CTL_ADD, lu, &ev);
+        }
+        std::cerr << "mux edge: tunnel=" << cfg.tunnel << " ingress=127.0.0.1:" << cfg.local
+                  << (cfg.udp_port ? " udp=127.0.0.1:" + std::to_string(cfg.udp_port) : "") << "\n";
     } else {
         int pool = std::max(1, cfg.warm);
         for (int i = 0; i < pool; i++) {
@@ -533,6 +665,7 @@ void Engine::run() {
             Node* nd = static_cast<Node*>(evs[i].data.ptr);
             if (!nd || nd->closed) continue;
             Mask m = evs[i].events;
+            if (nd->kind == Node::listen_udp) { udp_edge_readable(nd); sweep(); continue; }
             if (nd->kind == Node::listen_tun || nd->kind == Node::listen_app) { accept_all(nd); sweep(); continue; }
             if (nd->kind == Node::tunnel) {
                 if (nd->state == 0 || nd->state == 1) { drive_handshake(nd); sweep(); continue; }
@@ -581,6 +714,15 @@ void Engine::run() {
                 close_tunnel(t); // handshake/connect gele: ne pas garder le slot
             }
         }
+        sweep_idle_udp(now);
+        if (g_snapshot) {
+            g_snapshot = 0;
+            std::cerr << (edge() ? "mux edge" : "mux agent")
+                      << " streams=" << g_streams.load(std::memory_order_relaxed)
+                      << " frames=" << g_frames.load(std::memory_order_relaxed)
+                      << " payload_bytes=" << g_mux_bytes.load(std::memory_order_relaxed)
+                      << " tunnels=" << tunnels.size() << "\n";
+        }
         sweep();
     }
 }
@@ -606,6 +748,7 @@ int main(int argc, char** argv) try {
     std::signal(SIGPIPE, SIG_IGN);
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
+    std::signal(SIGUSR1, on_snapshot);
     Engine e;
     e.cfg = load(argv[1]);
     check_limits(e.cfg);

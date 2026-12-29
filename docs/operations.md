@@ -36,6 +36,7 @@ protocol version. Buffer sizes can differ.
 | warm_tunnels | 4 | Outbound standby target per agent worker, bounded by free capacity |
 | tls_tickets | false | Opt-in TLS 1.3 session tickets (edge issues 2, agent offers the last ticketed session). Cheaper reconnects on lossy links, at the cost of resumable-session lifetime. Set it on both peers or not at all; the agent ignores sessions without a ticket |
 | drain_seconds | 5 | Grace period for active streams during shutdown, 1 to 120 seconds |
+| udp_port | 0 (disabled) | Mux only. Dual role like local_port: edge UDP ingress port, agent UDP origin port. One pseudo-stream per client address, idle-closed after 120 s. Carries QUIC/HTTP3, DNS-over-UDP, WireGuard datagrams |
 
 Use `ghassan-edge --check FILE.yaml` to verify configuration, TLS files,
 available CPU count and descriptor limit without opening a socket.
