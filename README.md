@@ -1,6 +1,6 @@
 # Ghassan Edge Gateway
 
-A Linux C++23 reverse tunnel for GhassanStore. This first milestone forwards a
+A Linux C++23 reverse tunnel for GhassanStore. Version 0.2.0 forwards a
 single fixed TCP service over mutually authenticated TLS 1.3. Keep it on a
 trusted test network. Public hosting and HTTP policy are future milestones.
 
@@ -16,7 +16,8 @@ make test
 
 The suite generates temporary keys, starts an HTTP echo origin, runs both
 roles on random loopback ports and checks authorization, concurrent transfers,
-persistent HTTP connections and recovery after restarting the edge.
+12 simultaneous persistent HTTP clients on a single worker, a stalled upload,
+TCP half-close, idle expiration and recovery after restarting the edge.
 Handshake errors during the negative tests are expected.
 
 ## Try it locally
@@ -48,5 +49,11 @@ agent certificate before accepting an application connection. A one-byte G
 marker tells the agent to connect to its fixed loopback origin. The peers
 then forward bytes in both directions. Each stream uses a dedicated TLS
 connection. HTTP keep-alive can carry many requests on one stream.
+
+Each worker has its own Linux epoll queue and bounded set of reusable slots.
+Connect, handshake, pairing and bidirectional relay share a nonblocking event
+loop. A worker with 32 slots can serve up to 32 active streams when both
+peers have sufficient capacity. Pending handshakes and standby connections
+share this limit. This is a capacity setting, not a throughput measurement.
 
 See [operations](docs/operations.md) for limits, configuration and next steps.

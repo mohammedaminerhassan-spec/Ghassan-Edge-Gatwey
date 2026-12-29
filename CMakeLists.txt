@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GhassanEdgeGateway VERSION 0.1.0 LANGUAGES CXX)
+project(GhassanEdgeGateway VERSION 0.2.0 LANGUAGES CXX)
 find_package(OpenSSL 3 REQUIRED)
 find_package(Threads REQUIRED)
 add_executable(ghassan-edge src/main.cpp)
@@ -9,3 +9,5 @@ target_link_libraries(ghassan-edge PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads:
 enable_testing()
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_test(NAME integration COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/integration.py $<TARGET_FILE:ghassan-edge>)
+add_test(NAME multiworker COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/integration.py $<TARGET_FILE:ghassan-edge>)
+set_tests_properties(multiworker PROPERTIES ENVIRONMENT "TEST_WORKERS=4")

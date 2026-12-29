@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 from threading import Thread
 import http.client
@@ -80,9 +81,11 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
     for role in ['agent', 'edge']:
         cfg = (root / 'config' / (role+'.yaml')).read_text()
         cfg = cfg.replace('9443', str(tunnel)).replace('8080', str(ingress)).replace('9000', str(origin.server_port))
+        workers = int(os.environ.get('TEST_WORKERS', '1'))
+        cfg = cfg.replace('workers: 4', f'workers: {workers}').replace('idle_seconds: 60', 'idle_seconds: 4')
         Path(role+'.yaml').write_text(cfg)
-    for invalid in ['workers: 6', 'unknown: x']:
-        Path('bad.yaml').write_text(cfg + invalid + '\n')
+    for invalid in [cfg+'workers: 6', cfg+'unknown: x', cfg.replace('streams_per_worker: 32', 'streams_per_worker: 0')]:
+        Path('bad.yaml').write_text(invalid + '\n')
         assert subprocess.run([exe, 'bad.yaml'], timeout=2).returncode == 1
     print('PASS config validation')
     edge = launch('edge')
@@ -104,6 +107,35 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(exchange, [0, 1024, 65536, 2**20] * 3))
         print('PASS 24 HTTP requests including keepalive and binary data')
+        with ExitStack() as stack:
+            held = []
+            for i in range(12):
+                client = http.client.HTTPConnection('127.0.0.1', ingress, timeout=6)
+                stack.callback(client.close)
+                client.request('POST', '/hold', b'hello')
+                assert client.getresponse().read() == b'hello'
+                held.append((client, client.sock))
+            slow = stack.enter_context(socket.create_connection(('127.0.0.1', ingress), timeout=6))
+            slow.sendall(b'POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 200\r\n\r\na')
+            exchange(32768)
+            for client, original in held:
+                client.request('POST', '/again', b'ok')
+                assert client.getresponse().read() == b'ok' and client.sock is original
+            slow.sendall(b'b' * 199)
+            assert slow.recv(4096).startswith(b'HTTP/1.1 200')
+        print(f'PASS {workers} worker(s) handle 12 persistent clients and a stalled upload')
+        with socket.create_connection(('127.0.0.1', ingress), timeout=6) as stream:
+            stream.sendall(b'POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n\r\ntest')
+            stream.shutdown(socket.SHUT_WR)
+            reply = bytearray()
+            while part := stream.recv(4096):
+                reply.extend(part)
+            assert reply.endswith(b'\r\n\r\ntest'), reply[:100]
+        print('PASS client half-close preserves reply')
+        with socket.create_connection(('127.0.0.1', ingress), timeout=8) as stream:
+            start = time.monotonic()
+            assert stream.recv(1) == b'' and time.monotonic() - start >= 3.5
+        print('PASS idle expiration')
         edge.kill()
         edge.wait()
         edge = launch('edge')

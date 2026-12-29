@@ -10,6 +10,7 @@ struct Config {
     bool edge;
     std::string ip, ca, cert, key, peer;
     int tunnel, local, workers, idle;
+    int capacity=32;
 };
 
 // Strict flat YAML subset. Reject unsupported syntax instead of ignoring fields.
@@ -45,6 +46,7 @@ inline Config load(const char* path) {
     Config c{role=="edge",take("tunnel_ip"),take("ca"),take("cert"),take("key"),
              take("peer"),number("tunnel_port",65535),number("local_port",65535),
              number("workers",64),number("idle_seconds",3600)};
+    if (fields.contains("streams_per_worker")) c.capacity=number("streams_per_worker",256);
     in_addr addr{};
     if (!fields.empty() || inet_pton(AF_INET,c.ip.c_str(),&addr)!=1 ||
         (c.edge && c.local==c.tunnel)) throw std::runtime_error("check addresses, ports and keys");

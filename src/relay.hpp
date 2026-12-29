@@ -1,16 +1,25 @@
 #pragma once
 #include <array>
 #include <chrono>
-#include <poll.h>
+#include <cerrno>
+#include <sys/epoll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <openssl/ssl.h>
-#include <sys/socket.h>
+#include <openssl/err.h>
+
+using Clock = std::chrono::steady_clock;
+using Mask = uint32_t;
 
 struct Fd {
     int n;
-    explicit Fd(int fd): n(fd) {}
+    explicit Fd(int fd=-1): n(fd) {}
     Fd(const Fd&)=delete;
-    ~Fd(){ if(n>=0) close(n); }
+    void reset(int fd=-1) {
+        if (n>=0) close(n);
+        n=fd;
+    }
+    ~Fd(){ reset(); }
 };
 
 struct Buffer {
@@ -20,59 +29,72 @@ struct Buffer {
     void consume(int n) { begin+=n; if(begin==end) begin=end=0; }
 };
 
-// One owner per SSL object. Stop reading a direction while its buffer is full.
-inline void relay(SSL* tls,int local,int idle) {
-    Buffer to_tls, to_local;
-    using Clock=std::chrono::steady_clock;
-    auto last=Clock::now();
-    short read_event=POLLIN, write_event=POLLOUT;
-    bool eof=false;
-    while (Clock::now()-last < std::chrono::seconds(idle)) {
-        pollfd fds[2]{{SSL_get_fd(tls),0,0},{local,0,0}};
-        if (!to_local.size() && !eof) fds[0].events |= read_event;
-        if (to_tls.size() && !eof) fds[0].events |= write_event;
-        if (!to_tls.size() && !eof) fds[1].events |= POLLIN;
-        if (to_local.size()) fds[1].events |= POLLOUT;
-        if (eof && !to_local.size()) break;
-        if (!fds[0].events) fds[0].fd=-1;
-        if (!fds[1].events) fds[1].fd=-1;
-        bool pending=!eof && !to_local.size() && SSL_pending(tls)>0;
-        if (poll(fds,2,pending?0:1000)<0) return;
-        auto ready=fds[0].revents;
-        auto plain=fds[1].revents;
-        if ((ready|plain)&(POLLERR|POLLNVAL)) return;
-        if (to_local.size() && (plain&POLLOUT)) {
-            int n=send(local,to_local.data.data()+to_local.begin,to_local.size(),MSG_NOSIGNAL);
-            if (n>0) { to_local.consume(n); last=Clock::now(); }
-            else if (errno!=EAGAIN) return;
-        }
-        if (eof) continue;
-        if (!to_tls.size() && (plain&(POLLIN|POLLHUP))) {
-            int n=recv(local,to_tls.data.data(),to_tls.data.size(),0);
-            if (n==0) break;
-            if (n>0) to_tls.end=n;
-            else if (errno!=EAGAIN) return;
-        }
-        if (to_tls.size() && (ready&write_event)) {
-            int n=SSL_write(tls,to_tls.data.data()+to_tls.begin,to_tls.size());
-            if (n>0) { to_tls.consume(n); write_event=POLLOUT; last=Clock::now(); }
-            else {
-                int err=SSL_get_error(tls,n);
-                if (err==SSL_ERROR_WANT_READ) write_event=POLLIN;
-                else if (err==SSL_ERROR_WANT_WRITE) write_event=POLLOUT;
-                else return;
-            }
-        }
-        if (!to_local.size() && (pending || (ready&(read_event|POLLHUP)))) {
-            int n=SSL_read(tls,to_local.data.data(),to_local.data.size());
-            if (n>0) { to_local.end=n; last=Clock::now(); read_event=POLLIN; }
-            else {
-                int err=SSL_get_error(tls,n);
-                if (err==SSL_ERROR_WANT_WRITE) read_event=POLLOUT;
-                else if (err==SSL_ERROR_WANT_READ) read_event=POLLIN;
-                else eof=true;
-            }
-        }
+inline Mask retry(SSL* tls,int result) {
+    switch (SSL_get_error(tls,result)) {
+    case SSL_ERROR_WANT_READ: return EPOLLIN;
+    case SSL_ERROR_WANT_WRITE: return EPOLLOUT;
+    default: return 0;
     }
-    SSL_shutdown(tls);
 }
+
+// Fixed storage belongs to the worker. Reset cursors only, never transmit
+// bytes beyond end. A stalled receiver bounds the sender to one buffer.
+struct Relay {
+    Buffer inbound, outbound;
+    bool local_eof=false, remote_eof=false, sent_close=false;
+    Mask read_wait=EPOLLIN, write_wait=EPOLLOUT;
+
+    void reset() {
+        inbound.begin=inbound.end=outbound.begin=outbound.end=0;
+        local_eof=remote_eof=sent_close=false;
+        read_wait=EPOLLIN;
+        write_wait=EPOLLOUT;
+    }
+
+    bool pump(SSL* tls,int fd,Mask& remote,Mask& local,Clock::time_point& deadline,int idle) {
+        bool progress=false;
+        // One record per turn, including a speculative nonblocking read
+        // to drain bytes OpenSSL may already hold after reading the marker.
+        if (inbound.size()) {
+            int n=send(fd,inbound.data.data()+inbound.begin,inbound.size(),MSG_NOSIGNAL);
+            if (n>0) { inbound.consume(n); progress=true; }
+            else if (errno!=EAGAIN && errno!=EINTR) return false;
+        }
+        if (!outbound.size() && !local_eof) {
+            int n=recv(fd,outbound.data.data(),outbound.data.size(),0);
+            if (n>0) outbound.end=n;
+            else if (n==0) local_eof=true;
+            else if (errno!=EAGAIN && errno!=EINTR) return false;
+        }
+        if (outbound.size()) {
+            ERR_clear_error();
+            int n=SSL_write(tls,outbound.data.data()+outbound.begin,outbound.size());
+            if (n>0) {
+                outbound.consume(n);
+                progress=true;
+            } else if (!(write_wait=retry(tls,n))) return false;
+        }
+        if (local_eof && !sent_close) {
+            ERR_clear_error();
+            int n=SSL_shutdown(tls);
+            if (n>=0) sent_close=true;
+            else if (!(write_wait=retry(tls,n))) return false;
+        }
+        if (!remote_eof && !inbound.size()) {
+            ERR_clear_error();
+            int n=SSL_read(tls,inbound.data.data(),inbound.data.size());
+            if (n>0) inbound.end=n;
+            else if (SSL_get_shutdown(tls)&SSL_RECEIVED_SHUTDOWN) {
+                remote_eof=true;
+                shutdown(fd,SHUT_WR);
+            } else if (!(read_wait=retry(tls,n))) return false;
+        }
+        if (progress) deadline=Clock::now()+std::chrono::seconds(idle);
+        remote=local=0;
+        if (inbound.size()) local|=EPOLLOUT;
+        else if (!remote_eof) remote|=read_wait;
+        if (outbound.size() || (local_eof && !sent_close)) remote|=write_wait;
+        else if (!local_eof) local|=EPOLLIN;
+        return remote || local;
+    }
+};
