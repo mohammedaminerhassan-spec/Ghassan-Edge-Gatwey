@@ -17,7 +17,11 @@ jobs:
           persist-credentials: false
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGHASSAN_BENCH=ON
       - run: cmake --build build --parallel
-      - run: ctest --test-dir build --output-on-failure --timeout 60
+      - run: |
+          rc=0
+          ctest --test-dir build --output-on-failure --timeout 60 > /tmp/ctest.log 2>&1 || rc=1
+          grep -E 'Passed|Failed|AssertionError|Traceback|PASS|tests passed|tests failed|Timeout' /tmp/ctest.log | head -60 | while IFS= read -r line; do echo "::error::${line}"; done
+          exit $rc
   sanitize:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -26,7 +30,11 @@ jobs:
         with:
           persist-credentials: false
       - run: make CXXFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined"
-      - run: make check
+      - run: |
+          rc=0
+          make check > /tmp/check.log 2>&1 || rc=1
+          grep -E 'PASS|AssertionError|Traceback|ERROR|SUMMARY|runtime error' /tmp/check.log | head -60 | while IFS= read -r line; do echo "::error::${line}"; done
+          exit $rc
         env:
           ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
           UBSAN_OPTIONS: halt_on_error=1
