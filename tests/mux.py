@@ -120,7 +120,17 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
                 pass
         print('PASS mux oversized frame rejected')
         agent = subprocess.Popen([exe, 'mux-agent.yaml'], stderr=subprocess.PIPE, text=True)
-        time.sleep(1.5)  # pool dial + TLS handshakes
+        # Poll until the pool handshake completes instead of a fixed sleep:
+        # CI runners (especially under ASan) vary widely in startup latency.
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                exchange(8192)
+                break
+            except Exception:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(.2)
         # 64 concurrent streams over the pooled tunnels (pool file descriptor
         # cost stays at warm_tunnels, unlike one TLS connection per stream)
         with ThreadPoolExecutor(16) as pool:
@@ -135,19 +145,28 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
                 reply.extend(part)
             assert reply.endswith(b'\r\n\r\ntest'), reply[:100]
         print('PASS mux half-close')
+        def udp_roundtrip(client, payload):
+            deadline = time.monotonic() + 20
+            while True:
+                client.settimeout(2)
+                client.sendto(payload, ('127.0.0.1', udp_edge))
+                try:
+                    data, _ = client.recvfrom(65536)
+                except (socket.timeout, TimeoutError):
+                    data = None
+                if data == payload:
+                    return
+                if time.monotonic() > deadline:
+                    raise AssertionError(f'UDP roundtrip failed for {payload!r}: got {data!r}')
+
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-            client.settimeout(10)
-            client.sendto(b'udp-ping-123', ('127.0.0.1', udp_edge))
-            data, _ = client.recvfrom(65536)
-            assert data == b'udp-ping-123'
+            udp_roundtrip(client, b'udp-ping-123')
             # Reuse the very same UDP endpoint following an agent outage.
             agent.terminate()
             agent.wait(timeout=8)
             assert agent.returncode == 0, agent.stderr.read()
             agent = subprocess.Popen([exe, 'mux-agent.yaml'], stderr=subprocess.PIPE, text=True)
-            time.sleep(2)
-            client.sendto(b'udp-after-reconnect', ('127.0.0.1', udp_edge))
-            assert client.recvfrom(65536)[0] == b'udp-after-reconnect'
+            udp_roundtrip(client, b'udp-after-reconnect')
         exchange(65536)
         print('PASS mux UDP datagram roundtrip and reconnect')
         agent.send_signal(signal.SIGUSR1)
