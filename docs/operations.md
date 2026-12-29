@@ -7,7 +7,7 @@ value per line separated by a colon and a space. Values accept ASCII letters,
 digits, dot, slash, dash and underscore. Blank lines and full-line comments
 starting in column one are allowed. Unknown and duplicate keys fail startup.
 
-| Required field | Meaning |
+| Field | Meaning |
 | --- | --- |
 | role | edge or agent |
 | tunnel_ip | IPv4 address to bind on the edge or dial on the agent |
@@ -21,6 +21,28 @@ starting in column one are allowed. Unknown and duplicate keys fail startup.
 | key | PEM private key for this process |
 | peer | Exact DNS SAN of the remote certificate |
 
+Optional tuning is local to the process. Keep the two peers on the same
+protocol version. Buffer sizes can differ.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| buffer_bytes | 16384 | Power of two from 1024 to 16384 per direction |
+| pool_limit_mib | unset | Reject startup if the relay pool exceeds this many MiB. Excludes TLS, stacks, kernel and other memory |
+| release_tls_buffers | false | Let OpenSSL release unused record buffers, with extra allocation work |
+| pin_workers | false | Bind each worker to a different allowed logical CPU. Use disjoint service cpusets when colocating processes |
+| tcp_nodelay | true | Disable Nagle on gateway sockets. Measure packet overhead on slow links |
+| listen_backlog | 256 | Requested TCP backlog, subject to the kernel limit |
+| warm_tunnels | 2 | Outbound standby target per agent worker, bounded by free capacity |
+| drain_seconds | 5 | Grace period for active streams during shutdown, 1 to 120 seconds |
+
+Use `ghassan-edge --check FILE.yaml` to verify configuration, TLS files,
+available CPU count and descriptor limit without opening a socket.
+Send SIGUSR1 to request a per-worker summary on stderr. The counters cover
+connections and event batches. They do not inspect HTTP contents or log bodies.
+A worker notices control signals at its next iteration, normally within 250 ms.
+During graceful shutdown queued and unpaired connections may be dropped.
+New connection attempts can queue in Linux until the last worker exits.
+
 Paths resolve from the working directory. Use distinct keys for each role.
 Keep the signing key offline. The edge and origin application sockets use
 plaintext loopback. Any process able to access the edge ingress can use it.
@@ -29,7 +51,7 @@ until connection admission controls and independent review are complete.
 
 ## Capacity and failure modes
 
-Each worker reserves two 16 KiB relay buffers per slot and resets their
+Each worker reserves two relay buffers per slot (16 KiB by default) and resets their
 cursors on reuse. With four workers and 32 slots per worker the payload
 capacity is 4 MiB per process. Actual RSS also depends on touched pages,
 thread stacks, OpenSSL and runtime state. Budget kernel socket buffers
@@ -45,12 +67,12 @@ an hour. Timeouts use a monotonic clock with a 250 ms maintenance interval.
 
 A local write half-close sends a TLS close notification. The reverse path
 stays open to receive a reply until peer shutdown or idle expiration.
-Process-wide graceful draining is still pending. Handshake floods can
+SIGINT and SIGTERM stop admission and allow active streams to drain. Handshake floods can
 exhaust slots. No throughput or availability guarantee has been established.
 
 ## Next milestones
 
-1. Benchmark under sustained load, including slow readers, many concurrent
+1. Extend the [local benchmark](performance.md) under sustained load, including slow readers, many concurrent
    clients, unavailable origins, asymmetric worker counts and overload.
 2. Add a public HTTPS frontend with host allowlists, strict HTTP framing,
    per-route limits, access logs without secrets, WebSocket and HTTP/2.

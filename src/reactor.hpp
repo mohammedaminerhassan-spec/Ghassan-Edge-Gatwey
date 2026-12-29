@@ -1,5 +1,9 @@
 #pragma once
 #include "relay.hpp"
+#include "net.hpp"
+#include "slots.hpp"
+#include "runtime.hpp"
+#include <array>
 #include <algorithm>
 #include "config.hpp"
 #include <memory>
@@ -8,28 +12,6 @@
 
 using namespace std::chrono_literals;
 using Session=std::unique_ptr<SSL,decltype(&SSL_free)>;
-
-inline int endpoint(const char* ip,int port,bool server) {
-    int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
-    if (fd<0) return -1;
-    sockaddr_in addr{};
-    addr.sin_family=AF_INET;
-    addr.sin_port=htons(port);
-    inet_pton(AF_INET,ip,&addr.sin_addr);
-    auto* sa=reinterpret_cast<sockaddr*>(&addr);
-    if (server) {
-        int yes=1;
-        setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof yes);
-        if (bind(fd,sa,sizeof addr)==0 && listen(fd,128)==0) return fd;
-    } else {
-        if (connect(fd,sa,sizeof addr)==0) return fd;
-        if (errno==EINPROGRESS) return fd;
-    }
-    close(fd);
-    return -1;
-}
-
-
 
 // Each worker owns its slots and epoll instance. Only listening sockets and
 // the immutable TLS context are shared. A generation tag rejects stale events
@@ -45,13 +27,22 @@ class Reactor {
         Clock::time_point deadline;
         char marker='G';
         Relay relay;
-        Slot() {} // Leave payload storage untouched until the first transfer.
     };
     const Config& config;
+    Control& control;
+    const int worker;
+    SlotSet available, ready;
+    int spare=0;
+    bool draining=false;
+    unsigned snapshot=0;
+    uint64_t streams=0, rejected=0, expired=0, wakeups=0;
+    Clock::time_point drain_until{};
     SSL_CTX* ctx;
     Fd queue{epoll_create1(EPOLL_CLOEXEC)};
     int listener, ingress;
     std::vector<Slot> slots;
+    std::unique_ptr<char[]> storage;
+    Clock::time_point batch_time{};
     Mask listening=0, accepting=0;
     uint64_t generation=0;
     Clock::time_point next_dial{}, resume_accept{};
@@ -72,7 +63,13 @@ class Reactor {
     }
 
     void release(Slot& s) {
-        if (!config.edge && (s.phase==Phase::dialing || s.phase==Phase::handshake)) {
+        unsigned index=&s-slots.data();
+        if (s.phase==Phase::ready) ready.remove(index);
+        available.add(index);
+        if (s.phase==Phase::handshake) ++rejected;
+        if (!config.edge && (s.phase==Phase::dialing || s.phase==Phase::handshake ||
+                             s.phase==Phase::marker)) {
+            --spare;
             next_dial=Clock::now()+std::chrono::milliseconds(backoff);
             backoff=std::min(5000,backoff*2);
         }
@@ -90,7 +87,7 @@ class Reactor {
         return getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&len)==0 && !error;
     }
 
-    bool advance(Slot& s) {
+    bool advance(Slot& s,Mask net_event=0,Mask app_event=0) {
         SSL* tls=s.session.get();
         Mask remote=0, local=0;
         if (s.phase==Phase::dialing) {
@@ -107,6 +104,7 @@ class Reactor {
             }
             changed=true;
             s.phase=config.edge ? Phase::ready : Phase::marker;
+            if (config.edge) ready.add(&s-slots.data());
             s.deadline=Clock::now()+3600s;
         }
         if (s.phase==Phase::ready) remote=EPOLLIN;
@@ -120,30 +118,41 @@ class Reactor {
             changed=true;
             if (s.marker!='G') return false;
             if (!config.edge) {
-                s.local.reset(endpoint("127.0.0.1",config.local,false));
-                if (s.local.n<0) return false;
+                --spare;
                 s.phase=Phase::origin;
+                s.local.reset(endpoint("127.0.0.1",config.local,false,config.nodelay));
+                if (s.local.n<0) return false;
                 s.deadline=Clock::now()+3s;
                 return watch(s.remote.n,s.remote_mask,0,s.tag) &&
                        watch(s.local.n,s.local_mask,EPOLLOUT,s.tag|1);
             }
+            ++streams;
             s.phase=Phase::active;
             s.deadline=Clock::now()+std::chrono::seconds(config.idle);
         } else if (s.phase==Phase::origin) {
             if (!connected(s.local.n)) return false;
+            ++streams;
             s.phase=Phase::active;
+            // SSL_read of the marker may have buffered the first data record.
+            net_event=EPOLLIN;
             backoff=100;
             s.deadline=Clock::now()+std::chrono::seconds(config.idle);
         }
-        if (s.phase==Phase::active &&
-            !s.relay.pump(tls,s.local.n,remote,local,s.deadline,config.idle)) return false;
+        if (s.phase==Phase::active) {
+            bool progress=false;
+            if (!s.relay.pump(tls,s.local.n,config.buffer_bytes,net_event,app_event,
+                              remote,local,progress)) return false;
+            if (progress) s.deadline=batch_time+std::chrono::seconds(config.idle);
+        }
         return watch(s.remote.n,s.remote_mask,remote,s.tag) &&
                watch(s.local.n,s.local_mask,local,s.tag|1);
     }
 
     void start(Slot& s,int fd) {
+        available.remove(&s-slots.data());
+        if (!config.edge) ++spare;
         s.remote.reset(fd);
-        s.relay.reset();
+        s.relay.reset(storage.get()+(&s-slots.data())*2*config.buffer_bytes,config.buffer_bytes);
         s.marker='G';
         s.phase=config.edge ? Phase::handshake : Phase::dialing;
         s.deadline=Clock::now()+5s;
@@ -158,78 +167,109 @@ class Reactor {
         if (!watch(fd,s.remote_mask,config.edge?EPOLLIN:EPOLLOUT,s.tag)) release(s);
     }
 
-    Slot* find(Phase p) {
-        for (auto& s:slots) if (s.phase==p) return &s;
-        return nullptr;
-    }
-
-    void accept_one(bool tunnel) {
-        auto* s=find(tunnel?Phase::free:Phase::ready);
-        if (!s) return;
-        int fd=accept4(tunnel?listener:ingress,nullptr,nullptr,SOCK_CLOEXEC|SOCK_NONBLOCK);
-        if (fd<0) {
+    void accept_batch(bool tunnel) {
+        SlotSet& candidates=tunnel ? available : ready;
+        for (int count=0;count<8 && !candidates.empty();++count) {
+            int index=candidates.first();
+            auto& s=slots[index];
+            int fd=accept4(tunnel?listener:ingress,nullptr,nullptr,SOCK_CLOEXEC|SOCK_NONBLOCK);
+            if (fd<0) {
+                if (errno!=EAGAIN && errno!=EINTR) {
+                    resume_accept=Clock::now()+250ms;
+                    changed=true;
+                }
+                return;
+            }
             changed=true;
-            if (errno!=EAGAIN && errno!=EINTR) resume_accept=Clock::now()+250ms;
-            return;
+            if (tunnel) {
+                start(s,fd);
+                continue;
+            }
+            ready.remove(index);
+            s.local.reset(fd);
+            s.phase=Phase::marker;
+            s.deadline=Clock::now()+3s;
+            if (!advance(s)) release(s);
         }
-        changed=true;
-        if (tunnel) return start(*s,fd);
-        s->local.reset(fd);
-        s->phase=Phase::marker;
-        s->deadline=Clock::now()+3s;
-        if (!advance(*s)) release(*s);
     }
 
-    void maintain() {
+    bool maintain() {
         auto now=Clock::now();
-        // Skip slot scans on steady-state traffic until the next timer tick.
-        if (!changed && now<next_scan) return;
+        if (!draining && control.stop.load(std::memory_order_relaxed)) {
+            draining=true;
+            drain_until=now+std::chrono::seconds(config.drain_seconds);
+            next_scan=now;
+            changed=true;
+        }
+        auto requested=control.snapshot.load(std::memory_order_relaxed);
+        if (requested!=snapshot) {
+            snapshot=requested;
+            int active=0;
+            for (const auto& s:slots) active+=s.phase==Phase::active;
+            std::osyncstream(std::cerr)<<"worker="<<worker<<" active="<<active
+                <<" established="<<streams<<" handshake_failures="<<rejected
+                <<" timeouts="<<expired<<" wakeups="<<wakeups<<'\n';
+        }
+        // A connection churn burst must not turn into O(capacity) work
+        // per accept. Scan deadlines only on the maintenance tick.
+        if (now>=next_scan) {
+            next_scan=now+250ms;
+            for (auto& s:slots) {
+                if (s.phase==Phase::free) continue;
+                if (draining && s.phase!=Phase::active) release(s);
+                else if (now>=s.deadline) { ++expired; release(s); }
+            }
+            changed=true;
+        }
+        if (!changed) return true;
         changed=false;
-        next_scan=now+250ms;
-        int spare=0;
-        for (auto& s:slots) {
-            if (s.phase!=Phase::free && now>=s.deadline) release(s);
-            if (s.phase==Phase::dialing || s.phase==Phase::handshake || s.phase==Phase::marker)
-                ++spare;
+        if (draining) {
+            if (now>=drain_until) return false;
+            if (std::none_of(slots.begin(),slots.end(),[](const Slot& s) {
+                return s.phase==Phase::active;
+            })) return false;
         }
         if (config.edge) {
-            bool enabled=now>=resume_accept;
-            if (!watch(listener,listening,enabled && find(Phase::free)?EPOLLIN:0u,tunnel_key) ||
-                !watch(ingress,accepting,enabled && find(Phase::ready)?EPOLLIN:0u,ingress_key))
+            bool enabled=!draining && now>=resume_accept;
+            if (!watch(listener,listening,enabled && !available.empty()?EPOLLIN:0u,tunnel_key) ||
+                !watch(ingress,accepting,enabled && !ready.empty()?EPOLLIN:0u,ingress_key))
                 throw std::runtime_error("cannot register listener");
-        } else {
-            while (spare<2 && Clock::now()>=next_dial) {
-                auto* s=find(Phase::free);
-                if (!s) break;
-                start(*s,endpoint(config.ip.c_str(),config.tunnel,false));
-                ++spare;
-            }
+        } else if (!draining) {
+            for (int i=0;i<8 && spare<config.warm && !available.empty() && now>=next_dial;i++)
+                start(slots[available.first()],endpoint(config.ip.c_str(),config.tunnel,false,config.nodelay));
         }
+        return true;
     }
 
 public:
-    Reactor(const Config& c,SSL_CTX* context,int in,int app)
-        :config(c),ctx(context),listener(in),ingress(app),slots(c.capacity) {
+    Reactor(const Config& c,SSL_CTX* context,int in,int app,Control& signals,int id)
+        :config(c),control(signals),worker(id),ctx(context),listener(in),ingress(app),slots(c.capacity),
+         storage(std::make_unique_for_overwrite<char[]>(c.pool_bytes())) {
+        for (int i=0;i<c.capacity;++i) available.add(i);
         if (queue.n<0) throw std::runtime_error("cannot create epoll queue");
     }
 
     void run() {
         std::array<epoll_event,64> events{};
-        for (;;) {
-            maintain();
+        while (maintain()) {
             auto wait=std::chrono::ceil<std::chrono::milliseconds>(next_scan-Clock::now());
             int n=epoll_wait(queue.n,events.data(),events.size(),std::max(0,int(wait.count())));
             if (n<0 && errno!=EINTR) throw std::runtime_error("epoll_wait failed");
+            if (!n) continue;
+            ++wakeups;
+            batch_time=Clock::now();
             for (int i=0;i<n;++i) {
                 uint64_t key=events[i].data.u64;
                 if (key==tunnel_key || key==ingress_key) {
-                    accept_one(key==tunnel_key);
+                    if (!draining) accept_batch(key==tunnel_key);
                     continue;
                 }
                 auto& s=slots[(key&0xffff)>>1];
                 if (s.phase==Phase::free || (key&~uint64_t{1})!=s.tag) continue;
                 if (!(key&1) && s.phase==Phase::origin) continue;
-                if (s.phase==Phase::ready || !advance(s)) release(s);
+                Mask mask=events[i].events;
+                if (s.phase==Phase::ready || !advance(s,(key&1)?0:mask,(key&1)?mask:0))
+                    release(s);
             }
         }
     }

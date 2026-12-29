@@ -1,6 +1,6 @@
 # Ghassan Edge Gateway
 
-A Linux C++23 reverse tunnel for GhassanStore. Version 0.2.0 forwards a
+A Linux C++23 reverse tunnel for GhassanStore. Version 0.3.0 forwards a
 single fixed TCP service over mutually authenticated TLS 1.3. Keep it on a
 trusted test network. Public hosting and HTTP policy are future milestones.
 
@@ -55,5 +55,9 @@ Connect, handshake, pairing and bidirectional relay share a nonblocking event
 loop. A worker with 32 slots can serve up to 32 active streams when both
 peers have sufficient capacity. Pending handshakes and standby connections
 share this limit. This is a capacity setting, not a throughput measurement.
+
+The [performance report](docs/performance.md) contains paired measurements,
+raw data and reproducible instructions. Run `make check` for the compact and
+multiworker tests and `make bench` for a loopback throughput test.
 
 See [operations](docs/operations.md) for limits, configuration and next steps.

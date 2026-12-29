@@ -6,28 +6,17 @@ from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 from threading import Thread
 import http.client
+import signal
 import os
 import socket
 import ssl
 import subprocess
 import sys
 import time
+from pki import issue
 
 root = Path(__file__).resolve().parents[1]
 exe = Path(sys.argv[1]).resolve()
-
-
-def issue():
-    def run(*args):
-        subprocess.run(['openssl', *args], check=True, stderr=subprocess.DEVNULL)
-    run('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-        '-nodes', '-days', '1', '-subj', '/CN=Test', '-keyout', 'ca.key', '-out', 'ca.crt')
-    for name in ['edge', 'agent', 'wrong']:
-        Path('ext').write_text(f'subjectAltName=DNS:{name}.test\nbasicConstraints=CA:FALSE\n')
-        run('req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
-            '-subj', f'/CN={name}', '-keyout', name+'.key', '-out', 'req')
-        run('x509', '-req', '-in', 'req', '-CA', 'ca.crt', '-CAkey', 'ca.key',
-            '-CAcreateserial', '-days', '1', '-extfile', 'ext', '-out', name+'.crt')
 
 
 class Origin(BaseHTTPRequestHandler):
@@ -83,8 +72,15 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
         cfg = cfg.replace('9443', str(tunnel)).replace('8080', str(ingress)).replace('9000', str(origin.server_port))
         workers = int(os.environ.get('TEST_WORKERS', '1'))
         cfg = cfg.replace('workers: 4', f'workers: {workers}').replace('idle_seconds: 60', 'idle_seconds: 4')
+        if os.getenv('TEST_SMALL'):
+            cfg += 'buffer_bytes: 4096\npool_limit_mib: 1\nrelease_tls_buffers: true\n'
         Path(role+'.yaml').write_text(cfg)
-    for invalid in [cfg+'workers: 6', cfg+'unknown: x', cfg.replace('streams_per_worker: 32', 'streams_per_worker: 0')]:
+        info = subprocess.check_output([exe, '--check', role+'.yaml'], text=True)
+        size = 4096 if os.getenv('TEST_SMALL') else 16384
+        assert f'pool_bytes={workers * 32 * 2 * size}' in info
+    for invalid in [cfg+'workers: 6', cfg+'unknown: x', cfg+'tcp_nodelay: maybe',
+                    cfg+'buffer_bytes: 3072', cfg+'warm_tunnels: 33',
+                    cfg.replace('streams_per_worker: 32', 'streams_per_worker: 256')+'pool_limit_mib: 1', cfg.replace('streams_per_worker: 32', 'streams_per_worker: 0')]:
         Path('bad.yaml').write_text(invalid + '\n')
         assert subprocess.run([exe, 'bad.yaml'], timeout=2).returncode == 1
     print('PASS config validation')
@@ -142,8 +138,30 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
         wait_edge()
         exchange(8192)
         print('PASS recovery after edge restart')
+        with socket.create_connection(('127.0.0.1', ingress), timeout=6) as stream:
+            stream.sendall(b'POST /drain HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\nhello')
+            first = http.client.HTTPResponse(stream)
+            first.begin()
+            assert first.read() == b'hello'
+            stream.sendall(b'POST /drain HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\nhe')
+            edge.send_signal(signal.SIGUSR1)
+            time.sleep(.3)
+            edge.terminate()
+            time.sleep(.4)
+            stream.sendall(b'llo')
+            last = http.client.HTTPResponse(stream)
+            last.begin()
+            assert last.read() == b'hello'
+        assert edge.wait(timeout=8) == 0
+        agent.terminate()
+        assert agent.wait(timeout=8) == 0
+        print('PASS in-flight request drained on SIGTERM')
     finally:
         for process in (agent, edge):
-            if process:
-                process.kill()
-                process.wait()
+            if process and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()

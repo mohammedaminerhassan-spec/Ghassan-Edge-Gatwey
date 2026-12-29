@@ -10,7 +10,10 @@ struct Config {
     bool edge;
     std::string ip, ca, cert, key, peer;
     int tunnel, local, workers, idle;
-    int capacity=32;
+    int capacity=32, buffer_bytes=16384, warm=2, backlog=256;
+    int drain_seconds=5;
+    bool nodelay=true, pin=false, release_buffers=false;
+    size_t pool_bytes() const { return size_t(capacity)*buffer_bytes*2; }
 };
 
 // Strict flat YAML subset. Reject unsupported syntax instead of ignoring fields.
@@ -47,6 +50,29 @@ inline Config load(const char* path) {
              take("peer"),number("tunnel_port",65535),number("local_port",65535),
              number("workers",64),number("idle_seconds",3600)};
     if (fields.contains("streams_per_worker")) c.capacity=number("streams_per_worker",256);
+    auto flag = [&](const char* key,bool fallback) {
+        if (!fields.contains(key)) return fallback;
+        auto value=take(key);
+        if (value=="true") return true;
+        if (value=="false") return false;
+        throw std::runtime_error(std::string("invalid ")+key);
+    };
+    c.nodelay=flag("tcp_nodelay",true);
+    c.pin=flag("pin_workers",false);
+    c.release_buffers=flag("release_tls_buffers",false);
+    if (fields.contains("buffer_bytes")) {
+        c.buffer_bytes=number("buffer_bytes",16384);
+        if (c.buffer_bytes<1024 || (c.buffer_bytes & (c.buffer_bytes-1)))
+            throw std::runtime_error("buffer_bytes must be a power of two in 1024..16384");
+    }
+    if (fields.contains("drain_seconds")) c.drain_seconds=number("drain_seconds",120);
+    if (fields.contains("listen_backlog")) c.backlog=number("listen_backlog",65535);
+    if (fields.contains("warm_tunnels")) c.warm=number("warm_tunnels",c.capacity);
+    if (fields.contains("pool_limit_mib")) {
+        auto limit=size_t(number("pool_limit_mib",1024))<<20;
+        if (c.pool_bytes()*c.workers>limit)
+            throw std::runtime_error("worker buffers exceed pool_limit_mib");
+    }
     in_addr addr{};
     if (!fields.empty() || inet_pton(AF_INET,c.ip.c_str(),&addr)!=1 ||
         (c.edge && c.local==c.tunnel)) throw std::runtime_error("check addresses, ports and keys");
