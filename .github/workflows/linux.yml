@@ -17,11 +17,7 @@ jobs:
           persist-credentials: false
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGHASSAN_BENCH=ON
       - run: cmake --build build --parallel
-      - run: |
-          rc=0
-          ctest --test-dir build --output-on-failure --timeout 60 > /tmp/ctest.log 2>&1 || rc=1
-          { echo '### CI diag'; grep -E 'Test #|tests passed|tests failed' /tmp/ctest.log; grep -A25 'Traceback' /tmp/ctest.log; grep -E 'AssertionError|TimeoutExpired|TimeoutError|timed out|ConnectionError|BrokenPipe' /tmp/ctest.log; } >> "$GITHUB_STEP_SUMMARY" || true
-          exit $rc
+      - run: ctest --test-dir build --output-on-failure --timeout 60
   sanitize:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -30,11 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - run: make CXXFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined"
-      - run: |
-          rc=0
-          make check > /tmp/check.log 2>&1 || rc=1
-          { echo '### CI diag (sanitize)'; grep -E 'PASS|Traceback' /tmp/check.log | tail -20; grep -A25 'Traceback' /tmp/check.log; grep -E 'AssertionError|TimeoutExpired|SUMMARY|runtime error' /tmp/check.log; } >> "$GITHUB_STEP_SUMMARY" || true
-          exit $rc
+      - run: make check
         env:
           ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
           UBSAN_OPTIONS: halt_on_error=1
