@@ -32,7 +32,7 @@ class Reactor {
     Control& control;
     const int worker;
     SlotSet available, ready;
-    int spare=0;
+    int spare=0, handshakes=0;
     bool draining=false;
     unsigned snapshot=0;
     uint64_t streams=0, rejected=0, expired=0, wakeups=0;
@@ -66,7 +66,10 @@ class Reactor {
         unsigned index=&s-slots.data();
         if (s.phase==Phase::ready) ready.remove(index);
         available.add(index);
-        if (s.phase==Phase::handshake) ++rejected;
+        if (s.phase==Phase::handshake) {
+            ++rejected;
+            if (config.edge) --handshakes;
+        }
         if (!config.edge && (s.phase==Phase::dialing || s.phase==Phase::handshake ||
                              s.phase==Phase::marker)) {
             --spare;
@@ -104,7 +107,10 @@ class Reactor {
             }
             changed=true;
             s.phase=config.edge ? Phase::ready : Phase::marker;
-            if (config.edge) ready.add(&s-slots.data());
+            if (config.edge) {
+                --handshakes;
+                ready.add(&s-slots.data());
+            }
             s.deadline=Clock::now()+3600s;
         }
         if (s.phase==Phase::ready) remote=EPOLLIN;
@@ -150,7 +156,8 @@ class Reactor {
 
     void start(Slot& s,int fd) {
         available.remove(&s-slots.data());
-        if (!config.edge) ++spare;
+        if (config.edge) ++handshakes;
+        else ++spare;
         s.remote.reset(fd);
         s.relay.reset(storage.get()+(&s-slots.data())*2*config.buffer_bytes,config.buffer_bytes);
         s.marker='G';
@@ -170,6 +177,9 @@ class Reactor {
     void accept_batch(bool tunnel) {
         SlotSet& candidates=tunnel ? available : ready;
         for (int count=0;count<8 && !candidates.empty();++count) {
+            // Stop accepting before allocating an SSL object when the
+            // unauthenticated budget is full. Existing streams keep flowing.
+            if (tunnel && handshakes>=config.handshake_limit) return;
             int index=candidates.first();
             auto& s=slots[index];
             int fd=accept4(tunnel?listener:ingress,nullptr,nullptr,SOCK_CLOEXEC|SOCK_NONBLOCK);
@@ -207,7 +217,7 @@ class Reactor {
             int active=0;
             for (const auto& s:slots) active+=s.phase==Phase::active;
             std::osyncstream(std::cerr)<<"worker="<<worker<<" active="<<active
-                <<" established="<<streams<<" handshake_failures="<<rejected
+                <<" pending_tls="<<handshakes<<" established="<<streams<<" handshake_failures="<<rejected
                 <<" timeouts="<<expired<<" wakeups="<<wakeups<<'\n';
         }
         // A connection churn burst must not turn into O(capacity) work
@@ -231,7 +241,8 @@ class Reactor {
         }
         if (config.edge) {
             bool enabled=!draining && now>=resume_accept;
-            if (!watch(listener,listening,enabled && !available.empty()?EPOLLIN:0u,tunnel_key) ||
+            bool admit=enabled && !available.empty() && handshakes<config.handshake_limit;
+            if (!watch(listener,listening,admit?EPOLLIN:0u,tunnel_key) ||
                 !watch(ingress,accepting,enabled && !ready.empty()?EPOLLIN:0u,ingress_key))
                 throw std::runtime_error("cannot register listener");
         } else if (!draining) {

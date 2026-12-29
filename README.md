@@ -2,7 +2,15 @@
 
 A Linux C++23 reverse tunnel for GhassanStore. Version 0.3.0 forwards a
 single fixed TCP service over mutually authenticated TLS 1.3. Keep it on a
-trusted test network. Public hosting and HTTP policy are future milestones.
+trusted test network. Public hosting requires additional work.
+
+## Choose a data path
+
+- **TCP tunnel**. Forward a fixed service without parsing its payload. Use
+  this path for streaming and transparent WebSocket upgrades.
+- **[Optional HTTP/1.1 frontend](docs/http.md)**. Serve a cached page and
+  health response locally. Send small API requests to the tunnel using a
+  dedicated keep-alive client. The extra dependencies stay out of the relay.
 
 ## Run the integration suite
 
@@ -18,7 +26,7 @@ The suite generates temporary keys, starts an HTTP echo origin, runs both
 roles on random loopback ports and checks authorization, concurrent transfers,
 12 simultaneous persistent HTTP clients on a single worker, a stalled upload,
 TCP half-close, idle expiration and recovery after restarting the edge.
-Handshake errors during the negative tests are expected.
+The negative tests intentionally reject invalid settings and TLS identities.
 
 ## Try it locally
 

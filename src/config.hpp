@@ -11,7 +11,7 @@ struct Config {
     std::string ip, ca, cert, key, peer;
     int tunnel, local, workers, idle;
     int capacity=32, buffer_bytes=16384, warm=2, backlog=256;
-    int drain_seconds=5;
+    int drain_seconds=5, handshake_limit=0;
     bool nodelay=true, pin=false, release_buffers=false;
     size_t pool_bytes() const { return size_t(capacity)*buffer_bytes*2; }
 };
@@ -50,6 +50,10 @@ inline Config load(const char* path) {
              take("peer"),number("tunnel_port",65535),number("local_port",65535),
              number("workers",64),number("idle_seconds",3600)};
     if (fields.contains("streams_per_worker")) c.capacity=number("streams_per_worker",256);
+    if (!c.edge && fields.contains("max_handshakes"))
+        throw std::runtime_error("max_handshakes belongs on edge only");
+    c.handshake_limit=fields.contains("max_handshakes") ?
+        number("max_handshakes",c.capacity) : c.capacity;
     auto flag = [&](const char* key,bool fallback) {
         if (!fields.contains(key)) return fallback;
         auto value=take(key);

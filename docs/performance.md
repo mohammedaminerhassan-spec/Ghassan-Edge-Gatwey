@@ -16,7 +16,8 @@ Linux x86-64 shared execution environment, 9 logical CPUs exposed, GCC 14.2,
 processes and the load driver used disjoint CPU sets, without exclusive use
 of the host. [Raw CSV](../bench/loopback.csv) contains six trials of 10,000
 measured requests per binary and client count. Trial order alternated.
-Reference is c390024. Each cell below is the median of six trial values.
+Reference is c390024 and the measured core is 6509d99, before adding the
+optional HTTP frontend and the admission cap. Each cell is a median of six trials.
 
 | Build | Clients | RPS | p50 µs | p95 µs | p99 µs | CPU µs/request | RSS KiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

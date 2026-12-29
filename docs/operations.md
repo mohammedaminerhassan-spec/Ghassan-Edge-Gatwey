@@ -31,6 +31,7 @@ protocol version. Buffer sizes can differ.
 | release_tls_buffers | false | Let OpenSSL release unused record buffers, with extra allocation work |
 | pin_workers | false | Bind each worker to a different allowed logical CPU. Use disjoint service cpusets when colocating processes |
 | tcp_nodelay | true | Disable Nagle on gateway sockets. Measure packet overhead on slow links |
+| max_handshakes | streams_per_worker | Edge only. Maximum simultaneous unauthenticated TLS handshakes per worker |
 | listen_backlog | 256 | Requested TCP backlog, subject to the kernel limit |
 | warm_tunnels | 2 | Outbound standby target per agent worker, bounded by free capacity |
 | drain_seconds | 5 | Grace period for active streams during shutdown, 1 to 120 seconds |
@@ -67,18 +68,35 @@ an hour. Timeouts use a monotonic clock with a 250 ms maintenance interval.
 
 A local write half-close sends a TLS close notification. The reverse path
 stays open to receive a reply until peer shutdown or idle expiration.
-SIGINT and SIGTERM stop admission and allow active streams to drain. Handshake floods can
-exhaust slots. No throughput or availability guarantee has been established.
+SIGINT and SIGTERM stop admission and allow active streams to drain. Set max_handshakes below streams_per_worker on the edge to
+bound the slots consumed by incomplete TLS handshakes. At the limit, that
+worker pauses tunnel admission until a handshake succeeds, fails or times out.
+This does not protect the upstream link or guarantee admission during floods. No throughput or availability guarantee has been established.
+
+## Example profiles
+
+For a compact VM, edit the worker and slot values in both examples and add
+the optional settings below. Avoid duplicate keys. This reserves 256 KiB
+of payload buffers per process. It does not bound total RSS.
+
+```yaml
+workers: 1
+streams_per_worker: 32
+buffer_bytes: 4096
+pool_limit_mib: 1
+release_tls_buffers: true
+warm_tunnels: 2
+```
+
+For bulk transfers start with 16 KiB buffers. For dedicated hosts with
+disjoint CPU sets, try pin_workers and compare against the default. Use
+the [local benchmark](performance.md) to test candidate settings. The
+[HTTP frontend](http.md) adds an optional HTTP server at an extra hop.
 
 ## Next milestones
 
-1. Extend the [local benchmark](performance.md) under sustained load, including slow readers, many concurrent
-   clients, unavailable origins, asymmetric worker counts and overload.
-2. Add a public HTTPS frontend with host allowlists, strict HTTP framing,
-   per-route limits, access logs without secrets, WebSocket and HTTP/2.
-3. Add static hosting and a separate outbound HTTP client. Benchmark against
-   libcurl multi with identical payloads, TLS settings and connection reuse.
-4. Add HTTP/3 and QUIC, full YAML schema validation, simdjson reads and
-   yyjson writes for structured endpoints. Keep opaque payloads unparsed.
-5. Measure p50, p95, p99, errors, CPU, RSS and wire bytes under sustained
-   load before selecting performance targets. No DNS or FCM integration yet.
+1. Test WAN loss and sustained overload on dedicated machines.
+2. Add public HTTPS termination, route policies and rate limiting.
+3. Measure the HTTP client against libcurl multi on equivalent workloads.
+4. Evaluate HTTP/2, HTTP/3 and QUIC. Add application-specific FCM delivery
+   only with dedicated server credentials and authorization controls.
