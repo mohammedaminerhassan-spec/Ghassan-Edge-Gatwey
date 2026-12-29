@@ -17,8 +17,11 @@ jobs:
           persist-credentials: false
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGHASSAN_BENCH=ON
       - run: |
-          set -o pipefail
-          cmake --build build --parallel 2>&1 | while IFS= read -r line; do echo "::error::${line}"; done
+          cmake --build build --parallel > /tmp/build.log 2>&1 || true
+          grep -E 'error:|undefined reference|fatal error' /tmp/build.log | head -40 | while IFS= read -r line; do echo "::error::${line}"; done
+          tail -5 /tmp/build.log
+          grep -qE 'error:|undefined reference' /tmp/build.log || echo "::error::build failed with no compiler error lines"
+          false
       - run: ctest --test-dir build --output-on-failure --timeout 60
   sanitize:
     runs-on: ubuntu-24.04

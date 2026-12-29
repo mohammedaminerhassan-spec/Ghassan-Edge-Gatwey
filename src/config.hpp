@@ -17,7 +17,7 @@ struct Config {
     // Defaults to loopback; set 0.0.0.0 or a public host for real exposure.
     std::string ingress_ip="127.0.0.1";
     // Optional failover / pinning for the tunnel endpoint (see net.hpp).
-    std::string fallback_ip, expected_ip, dns_server;
+    std::string fallback_ip="", expected_ip="", dns_server="";
     size_t pool_bytes() const { return size_t(capacity)*buffer_bytes*2; }
 };
 
