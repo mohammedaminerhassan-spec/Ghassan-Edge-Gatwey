@@ -33,6 +33,7 @@ struct SharedSession {
         if (stale) SSL_SESSION_free(stale);
     }
     ~SharedSession() { if (session) SSL_SESSION_free(session); }
+    SharedSession()=default; // explicit: a deleted copy ctor suppresses the implicit default
     SharedSession(const SharedSession&)=delete;
     SharedSession& operator=(const SharedSession&)=delete;
 };
