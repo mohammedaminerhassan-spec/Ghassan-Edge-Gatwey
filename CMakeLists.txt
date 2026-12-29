@@ -36,3 +36,32 @@ if(GHASSAN_BENCH)
     add_test(NAME bench_smoke COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/bench/run.py
         $<TARGET_FILE:ghassan-edge> --driver $<TARGET_FILE:traffic> --clients 4 --repeat 1 --requests 800)
 endif()
+
+option(GHASSAN_HTTP "Build optional loopback HTTP frontend and fixed-origin client" OFF)
+if(GHASSAN_HTTP)
+    enable_language(C)
+    find_package(Boost 1.81 REQUIRED)
+    include(FetchContent)
+    # Compile only the published single-file libraries. Do not run dependency
+    # test suites or install scripts as part of this application build.
+    FetchContent_Declare(simdjson
+        GIT_REPOSITORY https://github.com/simdjson/simdjson.git
+        GIT_TAG 7382dc2be88e53fbc35cb50369b831855656f0fd
+        SOURCE_SUBDIR ghassan_no_subbuild)
+    FetchContent_Declare(yyjson
+        GIT_REPOSITORY https://github.com/ibireme/yyjson.git
+        GIT_TAG 8b4a38dc994a110abaec8a400615567bd996105f
+        SOURCE_SUBDIR ghassan_no_subbuild)
+    FetchContent_MakeAvailable(simdjson yyjson)
+    add_library(site_json STATIC ${simdjson_SOURCE_DIR}/singleheader/simdjson.cpp
+                                 ${yyjson_SOURCE_DIR}/src/yyjson.c)
+    target_include_directories(site_json SYSTEM PUBLIC ${simdjson_SOURCE_DIR}/singleheader
+                                                       ${yyjson_SOURCE_DIR}/src)
+    target_compile_features(site_json PUBLIC cxx_std_20)
+    add_executable(ghassan-http src/http/server.cpp src/http/settings.cpp)
+    target_compile_features(ghassan-http PRIVATE cxx_std_23)
+    target_compile_options(ghassan-http PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(ghassan-http PRIVATE Boost::headers site_json Threads::Threads)
+    add_test(NAME http_frontend COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/frontend.py
+        $<TARGET_FILE:ghassan-http> $<TARGET_FILE:ghassan-edge>)
+endif()
