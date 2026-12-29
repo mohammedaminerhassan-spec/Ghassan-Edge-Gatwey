@@ -26,7 +26,8 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr uint32_t kWindow = 256 * 1024;
+// Per-stream flow-control window comes from config (window_kb); the 64 KiB
+// default keeps worst-case buffering tiny even with many multiplexed streams.
 constexpr uint32_t kFrameMax = 16384;
 constexpr uint8_t kOpen = 1, kData = 2, kFin = 3, kRst = 4, kPing = 5, kPong = 6, kWindowMsg = 7, kDatagram = 8;
 volatile std::sig_atomic_t g_stop = 0;
@@ -45,7 +46,7 @@ struct Stream {
     Node* peer = nullptr;
     std::string pending;      // octets peer en attente de credit tunnel
     size_t pending_pos = 0;
-    uint32_t send_window = kWindow;
+    uint32_t send_window = 64 * 1024;
     uint32_t credit = 0;       // octets verses au peer depuis le dernier WINDOW
     bool peer_eof = false;     // peer a ferme son sens ecriture (FIN envoye)
     bool tun_eof = false;      // FIN recu du tunnel
@@ -92,6 +93,7 @@ struct Engine {
     int udp_listen_fd = -1;
 
     bool edge() const { return cfg.edge; }
+    uint32_t window_bytes() const { return uint32_t(cfg.window_kb) * 1024; }
 
     void watch(Node* n, Mask wanted) {
         if (n->fd < 0) return;
@@ -191,7 +193,7 @@ void Engine::flush_peer(Node* p) {
             Stream* st = p->stream;
             if (st && !st->dead) {
                 st->credit += uint32_t(n);
-                if (st->credit >= kWindow / 2 && st->tun && !st->tun->closed) {
+                if (st->credit >= window_bytes() / 2 && st->tun && !st->tun->closed) {
                     uint32_t amt = st->credit; st->credit = 0;
                     send_frame(st->tun, st->id, kWindowMsg, amt, nullptr, 0);
                 }
@@ -388,7 +390,7 @@ void Engine::tunnel_readable(Node* t) {
         } else if (type == kOpen && !edge()) {
             if (!t->streams.count(id)) {
                 Stream* st = new Stream();
-                st->id = id; st->tun = t;
+                st->id = id; st->tun = t; st->send_window = window_bytes();
                 t->streams[id] = st;
                 g_streams.fetch_add(1, std::memory_order_relaxed);
                 Node* peer = new Node();
@@ -542,7 +544,7 @@ void Engine::accept_all(Node* lst) {
             peer->kind = Node::peer; peer->fd = fd;
             Stream* st = new Stream();
             st->id = (next_id += 2); if (st->id == 0) st->id = (next_id += 2);
-            st->tun = cand; st->peer = peer; peer->stream = st;
+            st->tun = cand; st->peer = peer; peer->stream = st; st->send_window = window_bytes();
             cand->streams[st->id] = st;
             g_streams.fetch_add(1, std::memory_order_relaxed);
             epoll_event ev{}; ev.data.ptr = peer; ev.events = EPOLLIN;
@@ -592,7 +594,7 @@ void Engine::udp_edge_readable(Node* lst) {
             peer->kind = Node::peer; peer->udp = true; peer->fd = -1; // dummy: envoi via udp_listen_fd
             st = new Stream();
             st->id = (next_id += 2); if (st->id == 0) st->id = (next_id += 2);
-            st->tun = cand; st->peer = peer; peer->stream = st;
+            st->tun = cand; st->peer = peer; peer->stream = st; st->send_window = window_bytes();
             st->udp = true; st->udp_dst = from; st->last_activity = now_ms();
             cand->streams[st->id] = st;
             udp_clients[key] = st;

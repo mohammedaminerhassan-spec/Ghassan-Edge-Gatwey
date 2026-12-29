@@ -10,3 +10,4 @@ cert: edge.crt
 key: edge.key
 peer: agent.test
 tls_tickets: true
+window_kb: 64

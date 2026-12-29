@@ -10,7 +10,7 @@ struct Config {
     bool edge;
     std::string ip, ca, cert, key, peer;
     int tunnel, local, workers, idle;
-    int capacity=32, buffer_bytes=16384, warm=4, backlog=256, udp_port=0;
+    int capacity=32, buffer_bytes=16384, warm=4, backlog=256, udp_port=0, window_kb=64;
     int drain_seconds=5, handshake_limit=0;
     bool nodelay=true, pin=false, release_buffers=false, tickets=false;
     size_t pool_bytes() const { return size_t(capacity)*buffer_bytes*2; }
@@ -78,6 +78,8 @@ inline Config load(const char* path) {
             throw std::runtime_error("invalid udp_port");
         c.udp_port=n;
     }
+    if (fields.contains("window_kb")) c.window_kb=number("window_kb",1024);
+    if (c.window_kb<16) throw std::runtime_error("window_kb must be at least 16");
     if (fields.contains("drain_seconds")) c.drain_seconds=number("drain_seconds",120);
     if (fields.contains("listen_backlog")) c.backlog=number("listen_backlog",65535);
     if (fields.contains("warm_tunnels")) c.warm=number("warm_tunnels",c.capacity);

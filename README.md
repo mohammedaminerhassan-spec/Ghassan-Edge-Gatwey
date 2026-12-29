@@ -8,6 +8,16 @@ Optional `tls_tickets: true` on both peers lets the agent resume TLS 1.3
 sessions instead of paying a full handshake per reconnect (off by default;
 see operations.md). Builds and tests run in CI only (`.github/workflows`).
 
+**This project is a tunnel, not a web/backend framework.** It never parses
+your application protocol; it carries bytes (TCP streams and UDP datagrams,
+mux mode) between a public edge and your existing origin. Through that one
+transport your untouched origin can serve HTTP/1.1, HTTP/2, HTTP/3 (UDP),
+WebSocket, SSH, RDP, SMB, DNS-over-UDP, WireGuard — anything TCP/UDP.
+Design targets, in order: fewest connections (a single pooled tunnel can
+carry every stream), lowest RAM (bounded slots, 64 KiB per-stream window
+by default), then throughput. The optional HTTP frontend further down is a
+separate local binary, not part of the tunnel data path.
+
 ## Choose a data path
 
 - **Mux tunnel (`ghassan-mux`, nouveau)**. Streams TCP multiplexés sur un

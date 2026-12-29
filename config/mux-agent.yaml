@@ -9,5 +9,6 @@ ca: ca.crt
 cert: agent.crt
 key: agent.key
 peer: edge.test
-warm_tunnels: 2
+warm_tunnels: 1
 tls_tickets: true
+window_kb: 64
