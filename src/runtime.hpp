@@ -10,17 +10,22 @@
 #include <syncstream>
 #include <vector>
 
-// One resumable agent session shared by all workers. Every access takes
-// its own reference under the mutex, so concurrent handshakes on different
-// workers can offer the same ticket; OpenSSL refcounts the object itself.
+// One resumable agent session shared by all workers, guarded by the mutex.
+// Offering is destructive (take()): a ticket is used by at most one
+// handshake, matching TLS 1.3 single-use expectations.
 struct SharedSession {
     std::mutex mutex;
     SSL_SESSION* session=nullptr;
-    SSL_SESSION* get() {
+    // Tickets are single-use: take() moves the stored session out (leaving
+    // the slot empty), so exactly one handshake can offer it. Concurrent
+    // dials fall back to a full handshake, and a ticket the peer has since
+    // invalidated (e.g. after an edge restart) is discarded instead of
+    // being offered forever. Caller owns the returned reference.
+    SSL_SESSION* take() {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!session) return nullptr;
-        SSL_SESSION_up_ref(session);
-        return session;
+        SSL_SESSION* taken=session;
+        session=nullptr;
+        return taken;
     }
     void put(SSL_SESSION* fresh) { // takes ownership of one reference
         if (!fresh) return;

@@ -182,7 +182,7 @@ class Reactor {
         else {
             SSL_set_connect_state(tls);
             if (config.tickets) {
-                if (SSL_SESSION* offered=control.client_session.get()) {
+                if (SSL_SESSION* offered=control.client_session.take()) {
                     SSL_set_session(tls,offered);
                     SSL_SESSION_free(offered); // set_session took its own reference
                 }

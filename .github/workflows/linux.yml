@@ -19,8 +19,8 @@ jobs:
       - run: cmake --build build --parallel
       - run: |
           rc=0
-          ctest --test-dir build -R tickets --output-on-failure --timeout 60 > /tmp/ctest.log 2>&1 || rc=1
-          tail -45 /tmp/ctest.log | while IFS= read -r line; do echo "::error::${line}"; done
+          ctest --test-dir build --output-on-failure --timeout 60 > /tmp/ctest.log 2>&1 || rc=1
+          { echo '### CI diag'; grep -E 'Test #|tests passed|tests failed' /tmp/ctest.log; grep -A25 'Traceback' /tmp/ctest.log; grep -E 'AssertionError|TimeoutExpired|TimeoutError|timed out|ConnectionError|BrokenPipe' /tmp/ctest.log; } >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
   sanitize:
     runs-on: ubuntu-24.04
@@ -33,7 +33,7 @@ jobs:
       - run: |
           rc=0
           make check > /tmp/check.log 2>&1 || rc=1
-          grep -E 'PASS|AssertionError|Traceback|ERROR|SUMMARY|runtime error' /tmp/check.log | head -60 | while IFS= read -r line; do echo "::error::${line}"; done
+          { echo '### CI diag (sanitize)'; grep -E 'PASS|Traceback' /tmp/check.log | tail -20; grep -A25 'Traceback' /tmp/check.log; grep -E 'AssertionError|TimeoutExpired|SUMMARY|runtime error' /tmp/check.log; } >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
         env:
           ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
