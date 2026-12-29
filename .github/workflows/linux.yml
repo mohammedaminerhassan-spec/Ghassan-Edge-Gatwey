@@ -18,6 +18,13 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGHASSAN_BENCH=ON
       - run: cmake --build build --parallel
       - run: ctest --test-dir build --output-on-failure --timeout 60
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghassan-tunnel-linux-${{ matrix.compiler }}
+          path: |
+            build/ghassan-edge
+            build/ghassan-mux
+          if-no-files-found: error
   sanitize:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
