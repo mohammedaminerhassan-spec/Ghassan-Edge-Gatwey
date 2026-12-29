@@ -1,0 +1,6 @@
+/build/
+*.key
+*.pem
+*.crt
+.env
+__pycache__/
