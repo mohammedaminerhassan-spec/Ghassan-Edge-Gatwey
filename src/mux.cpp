@@ -502,7 +502,7 @@ Node* Engine::dial_agent_tunnel(Node* slot) {
     t->closed = false;
     t->state = 0;
     t->want = EPOLLOUT;
-    t->fd = endpoint(cfg.ip.c_str(), cfg.tunnel, false, cfg.nodelay);
+    t->fd = endpoint_ex(cfg.ip.c_str(), cfg.fallback_ip.c_str(), cfg.expected_ip.c_str(), cfg.dns_server.c_str(), cfg.tunnel, false, cfg.nodelay);
     if (t->fd < 0) {
         if (slot) { t->state = 3; t->next_retry = now_ms() + uint64_t(t->backoff_ms); t->backoff_ms = std::min(5000, t->backoff_ms * 2); }
         else delete t;
@@ -632,8 +632,8 @@ void Engine::run() {
     if (epfd < 0) throw std::runtime_error("epoll_create1");
     std::vector<epoll_event> evs(256);
     if (edge()) {
-        int lt = endpoint(cfg.ip.c_str(), cfg.tunnel, true, cfg.nodelay, cfg.backlog);
-        int la = endpoint(cfg.ingress_ip.c_str(), cfg.local, true, cfg.nodelay, cfg.backlog);
+        int lt = endpoint_ex(cfg.ip.c_str(), cfg.fallback_ip.c_str(), cfg.expected_ip.c_str(), cfg.dns_server.c_str(), cfg.tunnel, true, cfg.nodelay, cfg.backlog);
+        int la = endpoint_ex(cfg.ingress_ip.c_str(), cfg.fallback_ip.c_str(), cfg.expected_ip.c_str(), cfg.dns_server.c_str(), cfg.local, true, cfg.nodelay, cfg.backlog);
         if (lt < 0 || la < 0) throw std::runtime_error("listen failed");
         Node* a = new Node(); a->kind = Node::listen_tun; a->fd = lt;
         Node* b = new Node(); b->kind = Node::listen_app; b->fd = la;

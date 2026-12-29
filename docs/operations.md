@@ -12,6 +12,9 @@ starting in column one are allowed. Unknown and duplicate keys fail startup.
 | role | edge or agent |
 | tunnel_ip | IPv4 address **or DNS hostname** to bind on the edge or dial on the agent (resolved on every dial/bind, so DNS changes are picked up on reconnect) |
 | ingress_ip | Optional (default `127.0.0.1`). Edge: public ingress bind host/IP-or-DNS (set `0.0.0.0` for direct public exposure without nginx). Agent: origin host (loopback by default, LAN host allowed) |
+| fallback_ip | Optional second tunnel host (IP or DNS) tried when the primary is unreachable |
+| expected_ip | Optional IPv4 pin for dialing/bind candidates. A name resolving elsewhere (collision/hijack) is skipped in favour of fallback. Mainly for agents; on the edge only when binding one specific address |
+| dns_server | Optional explicit resolver IPv4 queried directly (UDP/53, A records) instead of the system resolver. Empty = system resolver |
 | tunnel_port | TLS port from 1 through 65535 |
 | local_port | Loopback ingress on edge or fixed loopback origin on agent |
 | workers | 1 through 64 threads per process. Start with four on both sides |

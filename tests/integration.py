@@ -166,7 +166,8 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
         size = 4096 if os.getenv('TEST_SMALL') else 16384
         assert f'pool_bytes={workers * 32 * 2 * size}' in info
     for invalid in [cfg+'workers: 6', cfg+'unknown: x', cfg+'tcp_nodelay: maybe',
-                    cfg+'buffer_bytes: 3072', cfg+'warm_tunnels: 33',
+                    cfg+'buffer_bytes: 3072', cfg+'warm_tunnels: 33', cfg+'expected_ip: notanip',
+                    cfg+'dns_server: notanip',
                     cfg.replace('streams_per_worker: 32', 'streams_per_worker: 256')+'pool_limit_mib: 1', cfg.replace('streams_per_worker: 32', 'streams_per_worker: 0')]:
         Path('bad.yaml').write_text(invalid + '\n')
         assert subprocess.run([exe, 'bad.yaml'], timeout=2).returncode == 1

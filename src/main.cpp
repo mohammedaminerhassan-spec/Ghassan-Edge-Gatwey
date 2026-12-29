@@ -46,8 +46,8 @@ int main(int argc,char** argv) try {
     for (int sig:{SIGTERM,SIGINT,SIGUSR1}) sigaddset(&signals,sig);
     if (pthread_sigmask(SIG_BLOCK,&signals,nullptr))
         throw std::runtime_error("could not block control signals");
-    Fd listener(config.edge?endpoint(config.ip.c_str(),config.tunnel,true,config.nodelay,config.backlog):-1);
-    Fd ingress(config.edge?endpoint(config.ingress_ip.c_str(),config.local,true,config.nodelay,config.backlog):-1);
+    Fd listener(config.edge?endpoint_ex(config.ip.c_str(),config.fallback_ip.c_str(),config.expected_ip.c_str(),config.dns_server.c_str(),config.tunnel,true,config.nodelay,config.backlog):-1);
+    Fd ingress(config.edge?endpoint_ex(config.ingress_ip.c_str(),config.fallback_ip.c_str(),config.expected_ip.c_str(),config.dns_server.c_str(),config.local,true,config.nodelay,config.backlog):-1);
     if (config.edge && (listener.n<0 || ingress.n<0)) throw std::runtime_error("listen failed");
     Control control;
     std::atomic<bool> failed=false;

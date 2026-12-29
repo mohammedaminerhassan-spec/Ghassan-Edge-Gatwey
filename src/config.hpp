@@ -16,6 +16,8 @@ struct Config {
     // Edge: ingress bind host (IP literal or DNS name). Agent: origin host.
     // Defaults to loopback; set 0.0.0.0 or a public host for real exposure.
     std::string ingress_ip="127.0.0.1";
+    // Optional failover / pinning for the tunnel endpoint (see net.hpp).
+    std::string fallback_ip, expected_ip, dns_server;
     size_t pool_bytes() const { return size_t(capacity)*buffer_bytes*2; }
 };
 
@@ -81,6 +83,19 @@ inline Config load(const char* path) {
             throw std::runtime_error("invalid udp_port");
         c.udp_port=n;
     }
+    if (fields.contains("fallback_ip")) c.fallback_ip=take("fallback_ip");
+    if (fields.contains("expected_ip")) {
+        c.expected_ip=take("expected_ip");
+        in_addr ea{};
+        if (inet_pton(AF_INET,c.expected_ip.c_str(),&ea)!=1)
+            throw std::runtime_error("invalid expected_ip (IPv4 literal required)");
+    }
+    if (fields.contains("dns_server")) {
+        c.dns_server=take("dns_server");
+        in_addr da{};
+        if (inet_pton(AF_INET,c.dns_server.c_str(),&da)!=1)
+            throw std::runtime_error("invalid dns_server (IPv4 literal required)");
+    }
     if (fields.contains("ingress_ip")) {
         c.ingress_ip=take("ingress_ip");
         if (c.ingress_ip.empty()) throw std::runtime_error("invalid ingress_ip");
@@ -95,8 +110,8 @@ inline Config load(const char* path) {
         if (c.pool_bytes()*c.workers>limit)
             throw std::runtime_error("worker buffers exceed pool_limit_mib");
     }
-    in_addr addr{};
-    if (!fields.empty() || inet_pton(AF_INET,c.ip.c_str(),&addr)!=1 ||
+    // tunnel_ip / ingress_ip / fallback_ip may be DNS names, not only literals.
+    if (!fields.empty() || c.ip.empty() || c.ingress_ip.empty() ||
         (c.edge && c.local==c.tunnel)) throw std::runtime_error("check addresses, ports and keys");
     return c;
 }

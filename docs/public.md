@@ -80,6 +80,31 @@ Edge et Agent ; nginx ne fait que terminer le TLS public.
 
 Test : `curl https://ghassanstore.ma/` doit servir ton app locale.
 
+## Domaine assigné façon ngrok — mais le tien, pas ngrok
+
+Pas besoin d'un service tiers type ngrok pour avoir un domaine public :
+
+1. Une fois chez ton registrar : wildcard DNS `*.ghassansteam.com A <IP VPS>`.
+   Tous les sous-domaines pointent déjà vers ton Edge.
+2. `scripts/assign-domain.sh <label|""> <IP VPS> <port ingress Edge>` :
+   génère/vérifie un label **sans collision** (registry `domains.tsv`),
+   réserve le FQDN, et imprime les champs YAML de l'agent + le bloc nginx.
+3. Côté agent, la config peut contenir plusieurs candidats et un pin :
+
+```yaml
+tunnel_ip: boutique.ghassansteam.com   # domaine choisi/réel...
+fallback_ip: 203.0.113.10               # ...secours si le DNS tombe
+expected_ip: 203.0.113.10               # accord IP/DNS exigé: si le nom
+                                         # résout ailleurs, on essaie le suivant
+dns_server: 1.1.1.1                     # résolveur explicite (vide = système)
+```
+
+Le tunnel résout à chaque reconnexion, saute les candidats qui ne
+correspondent pas à `expected_ip`, et retombe sur `fallback_ip` —
+aucun domaine « en collision » ne peut détourner le trafic.
+Le même mécanisme marche avec un **domaine réel enregistré** par le
+client (son propre A record) ou un sous-domaine assigné par toi.
+
 ## Domaine par domaine (plusieurs apps, plusieurs origines)
 
 Un Edge = une origine. Pour héberger plusieurs domaines/apps : un couple

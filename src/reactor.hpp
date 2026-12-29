@@ -264,7 +264,7 @@ class Reactor {
                 throw std::runtime_error("cannot register listener");
         } else if (!draining) {
             for (int i=0;i<8 && spare<config.warm && !available.empty() && now>=next_dial;i++)
-                start(slots[available.first()],endpoint(config.ip.c_str(),config.tunnel,false,config.nodelay));
+                start(slots[available.first()],endpoint_ex(config.ip.c_str(),config.fallback_ip.c_str(),config.expected_ip.c_str(),config.dns_server.c_str(),config.tunnel,false,config.nodelay));
         }
         return true;
     }
