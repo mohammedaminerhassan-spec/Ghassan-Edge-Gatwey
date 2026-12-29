@@ -30,29 +30,4 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
           UBSAN_OPTIONS: halt_on_error=1
-  http:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: simdjson/simdjson
-          ref: 7382dc2be88e53fbc35cb50369b831855656f0fd
-          path: build/deps/simdjson
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: ibireme/yyjson
-          ref: 8b4a38dc994a110abaec8a400615567bd996105f
-          path: build/deps/yyjson
-          persist-credentials: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y libboost-dev
-      - run: >-
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGHASSAN_HTTP=ON
-          -DFETCHCONTENT_SOURCE_DIR_SIMDJSON=$PWD/build/deps/simdjson
-          -DFETCHCONTENT_SOURCE_DIR_YYJSON=$PWD/build/deps/yyjson
-      - run: cmake --build build --parallel 2
-      - run: ctest --test-dir build -R http_frontend --output-on-failure --timeout 60
+  # Tunnel only: no HTTP frontend job, no Boost/Asio, no simdjson/yyjson.

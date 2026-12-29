@@ -1,7 +1,0 @@
-{
-  "host": "ghassanstore.ma",
-  "listen_port": 7070,
-  "origin_port": 8080,
-  "max_clients": 64,
-  "index_file": "config/index.html"
-}

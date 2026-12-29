@@ -15,8 +15,8 @@ transport your untouched origin can serve HTTP/1.1, HTTP/2, HTTP/3 (UDP),
 WebSocket, SSH, RDP, SMB, DNS-over-UDP, WireGuard — anything TCP/UDP.
 Design targets, in order: fewest connections (a single pooled tunnel can
 carry every stream), lowest RAM (bounded slots, 64 KiB per-stream window
-by default), then throughput. The optional HTTP frontend further down is a
-separate local binary, not part of the tunnel data path.
+by default), then throughput. There is no HTTP server, no Boost/Asio and
+no application code in this repository — only the two tunnel binaries.
 
 ## Choose a data path
 
@@ -28,9 +28,8 @@ separate local binary, not part of the tunnel data path.
 
 - **TCP tunnel**. Forward a fixed service without parsing its payload. Use
   this path for streaming and transparent WebSocket upgrades.
-- **[Optional HTTP/1.1 frontend](docs/http.md)**. Serve a cached page and
-  health response locally. Send small API requests to the tunnel using a
-  dedicated keep-alive client. The extra dependencies stay out of the relay.
+Both paths are pure tunnels (raw TCP/UDP relay inside mTLS). Whatever
+speaks above them — your web app, SSH, a game server — stays your app.
 
 ## Run the integration suite
 

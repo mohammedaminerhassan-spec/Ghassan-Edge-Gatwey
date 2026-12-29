@@ -50,5 +50,5 @@ Sources lues : README du repo, `ingress/ingress.go` (master), doc officielle
 
 Ce qui est **plus fort ici que chez cloudflared** : mTLS par certificat
 (pas de token longue durée en clair dans la config), zéro dépendance
-runtime hors OpenSSL, inventaire de mémoire borné par slots/buffers,
-et le frontend HTTP optionnel local (simdjson/yyjson) déjà présent.
+runtime hors OpenSSL, inventaire de mémoire borné par slots/buffers.
+(Aucun code de serveur HTTP/framework dans ce repo : tunnel seulement.)

@@ -39,6 +39,9 @@ protocol version. Buffer sizes can differ.
 | udp_port | 0 (disabled) | Mux only. Dual role like local_port: edge UDP ingress port, agent UDP origin port. One pseudo-stream per client address, idle-closed after 120 s. Carries QUIC/HTTP3, DNS-over-UDP, WireGuard datagrams |
 | window_kb | 64 | Mux only. Per-stream flow-control window (16..1024 KiB). Worst-case buffering per stream is roughly this plus one frame; lower it on memory-tight hosts, raise it on fast LANs |
 
+There is no HTTP frontend in this repository (removed: it was application
+code, not tunnel). Serve HTTP from your origin app behind the tunnel.
+
 Use `ghassan-edge --check FILE.yaml` to verify configuration, TLS files,
 available CPU count and descriptor limit without opening a socket.
 Send SIGUSR1 to request a per-worker summary on stderr. The counters cover
@@ -93,8 +96,7 @@ warm_tunnels: 2
 
 For bulk transfers start with 16 KiB buffers. For dedicated hosts with
 disjoint CPU sets, try pin_workers and compare against the default. Use
-the [local benchmark](performance.md) to test candidate settings. The
-[HTTP frontend](http.md) adds an optional HTTP server at an extra hop.
+the [local benchmark](performance.md) to test candidate settings.
 
 ## Next milestones
 
