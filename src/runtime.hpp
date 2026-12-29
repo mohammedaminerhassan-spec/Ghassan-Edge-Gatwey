@@ -3,14 +3,44 @@
 #include <atomic>
 #include <csignal>
 #include <iostream>
+#include <mutex>
+#include <openssl/ssl.h>
 #include <sched.h>
 #include <sys/resource.h>
 #include <syncstream>
 #include <vector>
 
+// One resumable agent session shared by all workers. Every access takes
+// its own reference under the mutex, so concurrent handshakes on different
+// workers can offer the same ticket; OpenSSL refcounts the object itself.
+struct SharedSession {
+    std::mutex mutex;
+    SSL_SESSION* session=nullptr;
+    SSL_SESSION* get() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!session) return nullptr;
+        SSL_SESSION_up_ref(session);
+        return session;
+    }
+    void put(SSL_SESSION* fresh) { // takes ownership of one reference
+        if (!fresh) return;
+        SSL_SESSION* stale=nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stale=session;
+            session=fresh;
+        }
+        if (stale) SSL_SESSION_free(stale);
+    }
+    ~SharedSession() { if (session) SSL_SESSION_free(session); }
+    SharedSession(const SharedSession&)=delete;
+    SharedSession& operator=(const SharedSession&)=delete;
+};
+
 struct Control {
     std::atomic<bool> stop{false};
     std::atomic<unsigned> snapshot{0};
+    SharedSession client_session;
 };
 
 inline std::vector<int> allowed_cpus(const Config& cfg) {

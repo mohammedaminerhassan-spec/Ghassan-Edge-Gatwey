@@ -10,9 +10,9 @@ struct Config {
     bool edge;
     std::string ip, ca, cert, key, peer;
     int tunnel, local, workers, idle;
-    int capacity=32, buffer_bytes=16384, warm=2, backlog=256;
+    int capacity=32, buffer_bytes=16384, warm=4, backlog=256;
     int drain_seconds=5, handshake_limit=0;
-    bool nodelay=true, pin=false, release_buffers=false;
+    bool nodelay=true, pin=false, release_buffers=false, tickets=false;
     size_t pool_bytes() const { return size_t(capacity)*buffer_bytes*2; }
 };
 
@@ -64,6 +64,7 @@ inline Config load(const char* path) {
     c.nodelay=flag("tcp_nodelay",true);
     c.pin=flag("pin_workers",false);
     c.release_buffers=flag("release_tls_buffers",false);
+    c.tickets=flag("tls_tickets",false);
     if (fields.contains("buffer_bytes")) {
         c.buffer_bytes=number("buffer_bytes",16384);
         if (c.buffer_bytes<1024 || (c.buffer_bytes & (c.buffer_bytes-1)))

@@ -21,7 +21,10 @@ Context credentials(const Config& c) {
         throw std::runtime_error("TLS credentials unavailable or mismatched");
     SSL_CTX_set_verify(ctx.get(),SSL_VERIFY_PEER|SSL_VERIFY_FAIL_IF_NO_PEER_CERT,nullptr);
     if (c.release_buffers) SSL_CTX_set_mode(ctx.get(),SSL_MODE_RELEASE_BUFFERS);
-    SSL_CTX_set_num_tickets(ctx.get(),0);
+    // Tickets off by default (no resumable sessions). Opt-in trades the
+    // forward-secrecy/session-lifetime guarantees for cheaper reconnects
+    // on lossy mobile links; the client only offers a ticketed session.
+    SSL_CTX_set_num_tickets(ctx.get(),c.tickets?2:0);
     return ctx;
 }
 

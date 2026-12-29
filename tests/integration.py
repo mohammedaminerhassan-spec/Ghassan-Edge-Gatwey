@@ -159,6 +159,8 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) 
             cfg += 'max_handshakes: 2\n'
         if os.getenv('TEST_SMALL'):
             cfg += 'buffer_bytes: 4096\npool_limit_mib: 1\nrelease_tls_buffers: true\n'
+        if os.getenv('TEST_TICKETS'):
+            cfg += 'tls_tickets: true\n'
         Path(role+'.yaml').write_text(cfg)
         info = subprocess.check_output([exe, '--check', role+'.yaml'], text=True)
         size = 4096 if os.getenv('TEST_SMALL') else 16384

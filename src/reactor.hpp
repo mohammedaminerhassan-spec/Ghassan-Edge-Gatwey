@@ -124,6 +124,15 @@ class Reactor {
             changed=true;
             if (s.marker!='G') return false;
             if (!config.edge) {
+                // The marker read has processed any NewSessionTicket the
+                // edge flushed with it; only keep a truly resumable session.
+                if (config.tickets) {
+                    if (SSL_SESSION* fresh=SSL_get1_session(tls)) {
+                        if (SSL_SESSION_get_ticket_lifetime(fresh)>0)
+                            control.client_session.put(fresh); // transfers our reference
+                        else SSL_SESSION_free(fresh);
+                    }
+                }
                 --spare;
                 s.phase=Phase::origin;
                 s.local.reset(endpoint("127.0.0.1",config.local,false,config.nodelay));
@@ -170,7 +179,15 @@ class Reactor {
         SSL_set_hostflags(tls,X509_CHECK_FLAG_NO_WILDCARDS|X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
         if (!SSL_set1_host(tls,config.peer.c_str())) return release(s);
         if (config.edge) SSL_set_accept_state(tls);
-        else SSL_set_connect_state(tls);
+        else {
+            SSL_set_connect_state(tls);
+            if (config.tickets) {
+                if (SSL_SESSION* offered=control.client_session.get()) {
+                    SSL_set_session(tls,offered);
+                    SSL_SESSION_free(offered); // set_session took its own reference
+                }
+            }
+        }
         if (!watch(fd,s.remote_mask,config.edge?EPOLLIN:EPOLLOUT,s.tag)) release(s);
     }
 
@@ -261,7 +278,7 @@ public:
     }
 
     void run() {
-        std::array<epoll_event,64> events{};
+        std::array<epoll_event,256> events{};
         while (maintain()) {
             auto wait=std::chrono::ceil<std::chrono::milliseconds>(next_scan-Clock::now());
             int n=epoll_wait(queue.n,events.data(),events.size(),std::max(0,int(wait.count())));

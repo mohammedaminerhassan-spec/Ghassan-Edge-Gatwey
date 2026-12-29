@@ -57,6 +57,16 @@ before adopting settings. Try --set 'buffer_bytes: 4096' on the new binary
 for memory-constrained deployments. A lower buffer size can increase syscalls
 and TLS records for large payloads.
 
+## Reconnect churn is a different cost
+
+The closed-loop driver above reuses established connections, so it does not
+measure handshake cost. On mobile links (4G/5G, carrier NAT, radio wakeups)
+reconnect churn dominates: `tls_tickets: true` (both peers) lets the agent
+offer its last ticketed TLS 1.3 session and skip most of the handshake, and
+`warm_tunnels` (default 4 per worker) keeps standby tunnels ready so bursts
+do not wait for one. Measure churn separately with short-lived connections
+before enabling tickets; sessions without a ticket are never offered.
+
 ## Choosing a build
 
 Portable builds are the default. For local builds on the target machine,

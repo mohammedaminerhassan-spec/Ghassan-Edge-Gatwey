@@ -1,0 +1,12 @@
+role: edge
+tunnel_ip: 127.0.0.1
+tunnel_port: 9443
+local_port: 8080
+workers: 1
+streams_per_worker: 32
+idle_seconds: 60
+ca: ca.crt
+cert: edge.crt
+key: edge.key
+peer: agent.test
+tls_tickets: true

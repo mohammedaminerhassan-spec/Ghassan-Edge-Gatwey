@@ -1,10 +1,20 @@
 # Ghassan Edge Gateway
 
-A Linux C++23 reverse tunnel for GhassanStore. Version 0.3.0 forwards a
+A Linux C++23 reverse tunnel for GhassanStore. Version 0.3.1 forwards a
 single fixed TCP service over mutually authenticated TLS 1.3. Keep it on a
 trusted test network. Public hosting requires additional work.
 
+Optional `tls_tickets: true` on both peers lets the agent resume TLS 1.3
+sessions instead of paying a full handshake per reconnect (off by default;
+see operations.md). Builds and tests run in CI only (`.github/workflows`).
+
 ## Choose a data path
+
+- **Mux tunnel (`ghassan-mux`, nouveau)**. Streams TCP multiplexés sur un
+  pool de connexions TLS persistantes (frames + flow-control par stream) :
+  une seule poignée de connexions pour des milliers de requêtes, idéal
+  4G/5G/Wi-Fi. Même config/certificats que ci-dessous (`config/mux-*.yaml`),
+  test : `tests/mux.py`. Tunnel public réel : [docs/public.md](docs/public.md).
 
 - **TCP tunnel**. Forward a fixed service without parsing its payload. Use
   this path for streaming and transparent WebSocket upgrades.

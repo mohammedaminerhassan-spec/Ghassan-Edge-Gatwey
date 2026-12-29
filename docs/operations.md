@@ -33,7 +33,8 @@ protocol version. Buffer sizes can differ.
 | tcp_nodelay | true | Disable Nagle on gateway sockets. Measure packet overhead on slow links |
 | max_handshakes | streams_per_worker | Edge only. Maximum simultaneous unauthenticated TLS handshakes per worker |
 | listen_backlog | 256 | Requested TCP backlog, subject to the kernel limit |
-| warm_tunnels | 2 | Outbound standby target per agent worker, bounded by free capacity |
+| warm_tunnels | 4 | Outbound standby target per agent worker, bounded by free capacity |
+| tls_tickets | false | Opt-in TLS 1.3 session tickets (edge issues 2, agent offers the last ticketed session). Cheaper reconnects on lossy links, at the cost of resumable-session lifetime. Set it on both peers or not at all; the agent ignores sessions without a ticket |
 | drain_seconds | 5 | Grace period for active streams during shutdown, 1 to 120 seconds |
 
 Use `ghassan-edge --check FILE.yaml` to verify configuration, TLS files,
@@ -59,7 +60,7 @@ thread stacks, OpenSSL and runtime state. Budget kernel socket buffers
 separately. Allow two file descriptors per slot plus listeners, epoll queues
 and process overhead. Keep worker and slot limits balanced between peers.
 
-The agent aims for two spare tunnels per worker while capacity allows.
+The agent aims for four spare tunnels per worker (warm_tunnels) while capacity allows, so a request burst does not wait on a fresh handshake.
 Each worker watches the shared edge listeners only when it can accept work.
 The kernel backlog may queue clients when no agent is ready. Clients should
 set deadlines. A disconnected stream is never replayed. New connections

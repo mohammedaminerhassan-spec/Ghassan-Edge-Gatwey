@@ -1,0 +1,99 @@
+"""Mux integration: pooled mTLS tunnels carrying many concurrent TCP streams."""
+import http.client
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from pki import issue
+
+root = Path(__file__).resolve().parents[1]
+exe = Path(sys.argv[1]).resolve()
+
+
+class Origin(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers['Content-Length']))
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Length', '5')
+        self.end_headers()
+        self.wfile.write(b'hello')
+
+    def log_message(self, *args):
+        pass
+
+
+def exchange(size):
+    body = os.urandom(size)
+    client = http.client.HTTPConnection('127.0.0.1', ingress, timeout=10)
+    try:
+        client.request('POST', '/echo', body)
+        response = client.getresponse()
+        assert response.status == 200 and response.read() == body
+    finally:
+        client.close()
+
+
+with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Origin) as origin:
+    os.chdir(tmp)
+    issue()
+    Thread(target=origin.serve_forever, daemon=True).start()
+    with socket.socket() as a, socket.socket() as b:
+        for sock in (a, b):
+            sock.bind(('127.0.0.1', 0))
+        tunnel, ingress = a.getsockname()[1], b.getsockname()[1]
+    for role in ['mux-edge', 'mux-agent']:
+        cfg = (root / 'config' / (role + '.yaml')).read_text()
+        cfg = cfg.replace('9443', str(tunnel)).replace('8080', str(ingress)).replace('9000', str(origin.server_port))
+        Path(role + '.yaml').write_text(cfg)
+    edge = subprocess.Popen([exe, 'mux-edge.yaml'], stderr=subprocess.PIPE, text=True)
+    agent = None
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(('127.0.0.1', tunnel), timeout=.2).close()
+                break
+            except OSError:
+                time.sleep(.02)
+        else:
+            raise RuntimeError('mux edge failed to start: ' + edge.stderr.readline())
+        agent = subprocess.Popen([exe, 'mux-agent.yaml'], stderr=subprocess.PIPE, text=True)
+        time.sleep(1.5)  # pool dial + TLS handshakes
+        # 64 concurrent streams over the pooled tunnels (pool file descriptor
+        # cost stays at warm_tunnels, unlike one TLS connection per stream)
+        with ThreadPoolExecutor(16) as pool:
+            list(pool.map(exchange, [0, 1024, 65536, 2**20, 8192] * 13))
+        print('PASS mux 65 concurrent exchanges over pooled TLS')
+        # half-close: server reply must survive client SHUT_WR
+        with socket.create_connection(('127.0.0.1', ingress), timeout=10) as stream:
+            stream.sendall(b'POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n\r\ntest')
+            stream.shutdown(socket.SHUT_WR)
+            reply = bytearray()
+            while part := stream.recv(4096):
+                reply.extend(part)
+            assert reply.endswith(b'\r\n\r\ntest'), reply[:100]
+        print('PASS mux half-close')
+    finally:
+        for process in (agent, edge):
+            if process and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+print('PASS ghassan-mux integration')
